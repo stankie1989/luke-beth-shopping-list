@@ -953,3 +953,17 @@ main > .list-status-card + .share-button{
 .lounge-load-older:active{transform:translateY(1px);filter:brightness(1.12)}
 .lounge-load-older:disabled{opacity:.65;cursor:wait}
 .lounge-load-older[hidden]{display:none}
+
+.release-detail { padding: .4rem .65rem; font-size: .875rem; }
+.release-detail summary { cursor: pointer; min-height: 32px; display: list-item; align-content: center; }
+.release-detail p { margin: .3rem 0; }
+.lounge-reply-status { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; padding-inline: .65rem; }
+#recipeImportForm { display: grid; gap: .7rem; }
+#recipeImportForm label { display: grid; gap: .25rem; }
+#ingredientPortions:not([hidden]) { display: flex; gap: .7rem; align-items: center; margin-block: .5rem; }
+#ingredientServings { width: 6rem; }
+:where(button,summary,a):focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+ .lounge-typing-dots i, .lounge-live-pill i { animation: none !important; }
+ .lounge-messages { scroll-behavior: auto; }
+}

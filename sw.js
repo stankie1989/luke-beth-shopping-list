@@ -1,14 +1,45 @@
-const CACHE="luke-beth-shopping-v115";
-const CORE=["./","./index.html","./styles.css","./app.js","./manifest.webmanifest","./icon.svg","./icon-192.png","./icon-512.png","./images/wallace-avatar.png","./images/gromit-avatar.png","./apple-touch-icon.png","./images/sausages.png","./images/bangers-mash.png","./images/chicken-nuggets.png","./images/fish-fingers.png","./images/shepherds-pie.png","./images/spaghetti-bolognese.png","./images/chicken-fajitas.png","./images/roast-dinner.png","./images/macaroni-cheese.png","./images/chicken-curry.png","./images/beans-toast.png","./images/chips.png","./images/pancakes.png","./images/pizza.png","./images/tomato-soup.png","./images/fish-chips.png"];
-self.addEventListener("install",event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(CORE);})()));
-self.addEventListener("activate",event=>event.waitUntil((async()=>{const keys=await caches.keys();await Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)));await self.clients.claim();})()));
-self.addEventListener("fetch",event=>{
- if(event.request.method!=="GET"||new URL(event.request.url).origin!==self.location.origin)return;
- const url=new URL(event.request.url);const isAppFile=url.pathname.endsWith("/")||/\.(html|js|css|webmanifest)$/.test(url.pathname);
- if(isAppFile){event.respondWith((async()=>{const cache=await caches.open(CACHE);try{const fresh=await fetch(event.request,{cache:"no-store"});if(fresh.ok)await cache.put(event.request,fresh.clone());return fresh;}catch(error){return (await cache.match(event.request))||Response.error();}})());return;}
- event.respondWith((async()=>{const cached=await caches.match(event.request);if(cached)return cached;const response=await fetch(event.request);if(response.ok){const cache=await caches.open(CACHE);cache.put(event.request,response.clone());}return response;})());
+const CACHE = "luke-beth-shopping-v2.0.0";
+const VERSION = "2.0.0";
+const CORE = [
+ "./", "./index.html", "./styles.css?v=" + VERSION, "./app.js?v=" + VERSION,
+ "./shopping-core.js?v=" + VERSION, "./vendor/supabase-2.119.2.js", "./manifest.webmanifest?v=" + VERSION,
+ "./icon.svg", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png",
+ "./images/wallace-avatar.png", "./images/gromit-avatar.png",
+ "./images/sausages.png", "./images/bangers-mash.png", "./images/chicken-nuggets.png",
+ "./images/fish-fingers.png", "./images/shepherds-pie.png", "./images/spaghetti-bolognese.png",
+ "./images/chicken-fajitas.png", "./images/roast-dinner.png", "./images/macaroni-cheese.png",
+ "./images/chicken-curry.png", "./images/beans-toast.png", "./images/chips.png",
+ "./images/pancakes.png", "./images/pizza.png", "./images/tomato-soup.png", "./images/fish-chips.png",
+];
+const scope = self.registration.scope;
+const appRoot = new URL(scope);
+const assets = new Set(CORE.map(path => new URL(path, scope).href));
+
+self.addEventListener("install", event => event.waitUntil((async () => {
+ const cache = await caches.open(CACHE);
+ await cache.addAll(CORE.map(path => new Request(new URL(path, scope), { cache: "reload" })));
+})()));
+
+self.addEventListener("activate", event => event.waitUntil((async () => {
+ const keys = await caches.keys();
+ await Promise.all(keys.filter(key => key.startsWith("luke-beth-shopping-") && key !== CACHE).map(key => caches.delete(key)));
+ await self.clients.claim();
+})()));
+
+self.addEventListener("fetch", event => {
+ const request = event.request;
+ const url = new URL(request.url);
+ if (request.method !== "GET" || request.headers.has("Authorization") || url.origin !== appRoot.origin) return;
+ const appNavigation = request.mode === "navigate" &&
+  [appRoot.pathname, new URL("./index.html", scope).pathname].includes(url.pathname);
+ if (!assets.has(url.href) && !appNavigation) return;
+
+ event.respondWith((async () => {
+  const cache = await caches.open(CACHE);
+  return await cache.match(appNavigation ? appRoot.href : request) || fetch(request);
+ })());
 });
 
-self.addEventListener("message",event=>{
- if(event.data&&event.data.type==="SKIP_WAITING")self.skipWaiting();
+self.addEventListener("message", event => {
+ if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
 });

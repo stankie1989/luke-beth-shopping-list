@@ -1,13 +1,14 @@
 const SUPABASE_URL="https://vzyllteamuhvbgmoyfgr.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY="sb_publishable_kSby2ywwkDb8qGy4gGPQbg_DcXaO3xF";
 const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+const {ukToday,civilToday,parseIngredients,uniqueIngredients,shoppingIngredients,safeURL,importRecipe,mergeMessages}=shoppingCore;
 const $=s=>document.querySelector(s);
 let waitingWorker=null;
 const PICKUP_COLOUR_KEY="lb-pickup-colour-times";
 const pickupColourDefaults={greenUntil:"16:00",amberUntil:"18:00"};
 function getPickupColourTimes(){try{return {...pickupColourDefaults,...JSON.parse(localStorage.getItem(PICKUP_COLOUR_KEY)||"{}")};}catch{return {...pickupColourDefaults};}}
 let pickupColourTimes=getPickupColourTimes();
-const state={loungeMessages:[],loungeDirectMessages:[],loungeChannel:null,loungeLoaded:false,loungeHasOlder:false,loungeLoadingOlder:false,loungeAIThinking:false,loungeRemoteAIThinking:false,loungeAICharactersTyping:new Map(),loungeRemoteAICharactersTyping:new Map(),loungePreferredCharacter:null,calendar:{connected:false,loading:false,loaded:false,shifts:[],email:null,error:null},weather:{loading:false,loaded:false,data:null,error:null,shiftId:null},recentMealIcons:JSON.parse(localStorage.getItem("lb-recent-meal-icons")||"[]"),menuEntries:[],missedMeals:[],menuFavourites:[],menuStart:null,editingMealId:null,selectedMealImage:"dinner",activeMenuSlot:"dinner",datePickerValue:null,datePickerMonth:null,datePickerAction:null,selectedShoppingListId:null,pendingMealIngredients:null,mealIconsExpanded:false,user:null,member:null,householdId:null,partner:null,household:null,members:[],items:[],lists:[],currentListId:null,activity:[],listStatus:null,latestShare:null,latestApproval:null,approvalDismissed:false,theme:localStorage.getItem("lb-theme")||"dark",channel:null,authMode:"signin"};
+const state={loungeMessages:[],loungeDirectMessages:[],loungeChannel:null,loungeLoaded:false,loungeHasOlder:false,loungeLoadingOlder:false,loungeRemoteAICharactersTyping:new Map(),calendar:{connected:false,loading:false,loaded:false,shifts:[],email:null,error:null},weather:{loading:false,loaded:false,data:null,error:null,shiftId:null},recentMealIcons:JSON.parse(localStorage.getItem("lb-recent-meal-icons")||"[]"),menuEntries:[],missedMeals:[],menuFavourites:[],menuStart:null,menuWeekCount:1,editingMealId:null,selectedMealImage:"dinner",activeMenuSlot:"dinner",datePickerValue:null,datePickerMonth:null,datePickerAction:null,selectedShoppingListId:null,pendingMealIngredients:null,mealIconsExpanded:false,user:null,member:null,householdId:null,partner:null,household:null,members:[],items:[],lists:[],currentListId:null,activity:[],listStatus:null,latestShare:null,latestApproval:null,approvalDismissed:false,theme:localStorage.getItem("lb-theme")||"dark",channel:null,authMode:"signin"};
 let toastTimer;
 let loungeTypingTimer=null;
 let loungeTypingClearTimer=null;
@@ -58,18 +59,23 @@ function renderListControls(){
  const switchHost=$("#switchListsOptions");if(switchHost){switchHost.innerHTML="";state.lists.forEach(list=>{const option=document.createElement("button");option.type="button";option.className="switch-list-option"+(list.id===state.currentListId?" selected":"");option.setAttribute("aria-current",list.id===state.currentListId?"true":"false");const copy=document.createElement("span");copy.className="switch-list-copy";const name=document.createElement("strong");name.textContent=list.name;const visibility=document.createElement("small");visibility.textContent=list.is_shared?"Shared with household":"Private to you";copy.append(name,visibility);const mark=document.createElement("span");mark.className="switch-list-check";mark.textContent=list.id===state.currentListId?"✓":"";option.append(copy,mark);option.onclick=async()=>{$("#switchListsDialog").close();await switchList(list.id);};switchHost.append(option);});}
  const host=$("#manageLists");if(host){host.innerHTML="";state.lists.forEach(list=>{const row=document.createElement("div");row.className="manage-list-row";const info=document.createElement("div");info.className="manage-list-info";const title=document.createElement("strong");title.textContent=`${list.icon||"🛒"} ${list.name}`;const sub=document.createElement("span");sub.textContent=list.is_shared?"Shared with household":"Private to you";info.append(title,sub);const actions=document.createElement("div");actions.className="manage-list-actions";if(list.owner_id===state.user.id){const toggle=document.createElement("button");toggle.className="secondary-button compact";toggle.textContent=list.is_shared?"Make private":"Make shared";toggle.onclick=()=>changeListVisibility(list);const rename=document.createElement("button");rename.className="secondary-button compact";rename.textContent="Rename";rename.onclick=()=>renameList(list);const del=document.createElement("button");del.className="delete-item";del.textContent="×";del.title="Delete list";del.onclick=()=>deleteList(list);actions.append(toggle,rename,del);}row.append(info,actions);host.append(row);});}
 }
-let listRefreshRunning=false;
+let listRefreshVersion=0;
 async function refreshCurrentList(){
- if(!state.currentListId||listRefreshRunning)return;listRefreshRunning=true;
- await loadHouseholdCategories();
- const [{data:items,error},{data:activity}] = await Promise.all([
-  db.from("shopping_items").select("*").eq("household_id",state.householdId).eq("list_id",state.currentListId).order("created_at"),
-  db.from("activity_events").select("*").eq("household_id",state.householdId).eq("list_id",state.currentListId).order("created_at",{ascending:false}).limit(12)
+ const household=state.householdId,list=state.currentListId;
+ if(!household||!list)return;
+ const version=++listRefreshVersion;
+ const [{data:items,error},{data:activity}]=await Promise.all([
+  db.from('shopping_items').select('*').eq('household_id',household).eq('list_id',list).order('created_at'),
+  db.from('activity_events').select('*').eq('household_id',household).eq('list_id',list).order('created_at',{ascending:false}).limit(12)
  ]);
- if(error){listRefreshRunning=false;toast("Couldn't load this list: "+error.message);return;}
- state.items=items||[];backfillItemCategories();state.activity=(activity||[]).map(x=>({...x,display_name:state.members.find(m=>m.user_id===x.actor_id)?.display_name||"Household member"}));renderItems();renderActivity();listRefreshRunning=false;
+ if(version!==listRefreshVersion||household!==state.householdId||list!==state.currentListId)return;
+ if(error){toast("Couldn't load this list: "+error.message);return;}
+ state.items=items||[];
+ state.activity=(activity||[]).map(x=>({...x,display_name:state.members.find(m=>m.user_id===x.actor_id)?.display_name||'Household member'}));
+ renderItems();renderActivity();
 }
-async function switchList(id){if(!state.lists.some(x=>x.id===id))return;state.currentListId=id;localStorage.setItem(`lb-current-list-${state.householdId}`,id);renderListControls();await refreshCurrentList();}
+
+async function switchList(id){if(!state.lists.some(x=>x.id===id))return;state.currentListId=id;state.items=[];state.activity=[];renderItems();renderActivity();localStorage.setItem(`lb-current-list-${state.householdId}`,id);renderListControls();await refreshCurrentList();}
 function createList(){const form=$("#createListForm");form.reset();$("#newListVisibility").value="shared";$("#createListDialog").showModal();setTimeout(()=>$("#newListName").focus(),80);}
 async function submitCreateList(e){e.preventDefault();const clean=$("#newListName").value.trim();if(!clean)return toast("Please enter a list name.");const shared=$("#newListVisibility").value==="shared";const button=$("#confirmCreateList");busy(button,true,"Creating…");const {data,error}=await db.from("shopping_lists").insert({household_id:state.householdId,owner_id:state.user.id,name:clean.slice(0,40),icon:"🛒",is_shared:shared}).select("*").single();busy(button,false);if(error)return toast("Couldn't create list: "+error.message);$("#createListDialog").close();state.lists.push(data);await switchList(data.id);toast(`${data.name} created as ${shared?"a shared":"a private"} list.`);}
 async function changeListVisibility(list){const next=!list.is_shared;const promptText=next?`Make “${list.name}” shared? Your partner will immediately see its existing items.`:`Make “${list.name}” private? Your partner will no longer be able to see it.`;if(!confirm(promptText))return;const {data,error}=await db.from("shopping_lists").update({is_shared:next}).eq("id",list.id).select("*").single();if(error)return toast("Couldn't change visibility: "+error.message);Object.assign(list,data);renderListControls();if(state.currentListId===list.id)await refreshCurrentList();toast(next?"List is now shared.":"List is now private.");}
@@ -296,7 +302,7 @@ async function copySingleMealSubmit(e){
  await refreshMenuAfterCopy(target);toast("Meal copied to "+dateLabel(target)+".");
 }
 async function refreshMenuAfterCopy(target){
- const start=new Date(`${state.menuStart}T12:00:00`),end=new Date(start);end.setDate(end.getDate()+13);
+ const start=new Date(`${state.menuStart}T12:00:00`),end=new Date(start);end.setDate(end.getDate()+state.menuWeekCount*7-1);
  if(target<localISO(start)||target>localISO(end)){state.menuStart=localISO(mondayOf(new Date(target+"T12:00:00")));await loadMenu();}
  else renderMenu();
 }
@@ -355,15 +361,16 @@ async function copyWholeDay(e){
 
 function renderMenu(){
  const host=$("#menuWeeks");if(!host)return;host.innerHTML="";
- if(!state.menuStart)state.menuStart=localISO(mondayOf(new Date()));
- const start=new Date(`${state.menuStart}T12:00:00`),end=new Date(start);end.setDate(end.getDate()+13);
+ if(!state.menuStart)state.menuStart=localISO(mondayOf(civilToday()));
+ const start=new Date(`${state.menuStart}T12:00:00`),end=new Date(start);end.setDate(end.getDate()+state.menuWeekCount*7-1);
  $("#menuRange").textContent=`${dateLabel(localISO(start))} – ${dateLabel(localISO(end))}`;
- for(let w=0;w<2;w++){
+ const today=ukToday();
+ for(let w=0;w<state.menuWeekCount;w++){
   const week=document.createElement("section");week.className="menu-week";
   const heading=document.createElement("h3");const ws=new Date(start);ws.setDate(ws.getDate()+w*7);const we=new Date(ws);we.setDate(we.getDate()+6);heading.textContent=`Week ${w+1} · ${dateLabel(localISO(ws))} – ${dateLabel(localISO(we))}`;week.append(heading);
   for(let d=0;d<7;d++){
    const date=new Date(ws);date.setDate(date.getDate()+d);const iso=localISO(date);
-   const isToday=iso===localISO(new Date());const day=document.createElement("div");day.className="menu-day"+(isToday?" menu-day-today":"");
+   const isToday=iso===today;const day=document.createElement("div");day.className="menu-day"+(isToday?" menu-day-today":"");
    const dayhead=document.createElement("div");dayhead.className="menu-day-heading";dayhead.innerHTML=`<strong>${date.toLocaleDateString("en-GB",{weekday:"short"})}</strong><span class="menu-day-number">${date.getDate()}</span>${isToday?'<em class="today-label">TODAY</em>':""}`;day.append(dayhead);
    const meals=state.menuEntries.filter(x=>x.entry_date===iso).sort((a,b)=>["dinner","breakfast","lunch"].indexOf(a.meal_type)-["dinner","breakfast","lunch"].indexOf(b.meal_type));
    const dinner=meals.find(x=>x.meal_type==="dinner");
@@ -406,7 +413,7 @@ function renderMissedMeals(){
   const meta=document.createElement("small");meta.textContent=`${entry.meal_type[0].toUpperCase()+entry.meal_type.slice(1)} · ${dateLabel(entry.entry_date)}`;
   info.append(name,meta);
   const actions=document.createElement("div");actions.className="missed-meal-actions";
-  const reschedule=document.createElement("button");reschedule.type="button";reschedule.className="secondary-button compact";reschedule.textContent="↗ Reschedule";reschedule.onclick=()=>{state.reschedulingMealId=entry.id;openDatePicker(localISO(new Date()),entry.meal_type,"reschedule");};
+  const reschedule=document.createElement("button");reschedule.type="button";reschedule.className="secondary-button compact";reschedule.textContent="↗ Reschedule";reschedule.onclick=()=>{state.reschedulingMealId=entry.id;openDatePicker(ukToday(),entry.meal_type,"reschedule");};
   const eaten=document.createElement("button");eaten.type="button";eaten.className="primary-button compact";eaten.textContent="✓ Had it";eaten.onclick=()=>setMealCompleted(entry,true);
   actions.append(reschedule,eaten);row.append(icon,info,actions);host.append(row);
  });
@@ -417,13 +424,13 @@ async function setMealCompleted(entry,completed){
  if(error)return toast("Couldn't update meal: "+error.message);
  state.menuEntries=state.menuEntries.map(x=>x.id===entry.id?data:x);
  state.missedMeals=state.missedMeals.filter(x=>x.id!==entry.id);
- if(!completed&&data.entry_date<localISO(new Date()))state.missedMeals.push(data);
+ if(!completed&&data.entry_date<ukToday())state.missedMeals.push(data);
  state.missedMeals.sort((a,b)=>a.entry_date.localeCompare(b.entry_date));
  renderMenu();toast(completed?"Meal marked as eaten.":"Meal marked as not eaten.");
 }
 function formatDMY(iso){const [y,m,d]=iso.split("-");return `${d}-${m}-${y}`;}
 function openDatePicker(defaultDate,mealType,action){
- state.datePickerValue=defaultDate||localISO(new Date());
+ state.datePickerValue=defaultDate||ukToday();
  const dt=new Date(`${state.datePickerValue}T12:00:00`);
  state.datePickerMonth=new Date(dt.getFullYear(),dt.getMonth(),1);
  state.datePickerAction=action||"new";
@@ -440,7 +447,7 @@ function renderDatePicker(){
  const days=new Date(month.getFullYear(),month.getMonth()+1,0).getDate();
  for(let i=0;i<offset;i++){const blank=document.createElement("span");blank.className="calendar-blank";grid.append(blank);}
  for(let day=1;day<=days;day++){
-  const d=new Date(month.getFullYear(),month.getMonth(),day),iso=localISO(d),b=document.createElement("button");b.type="button";b.className="calendar-day"+(iso===state.datePickerValue?" selected":"")+(iso===localISO(new Date())?" today":"");b.textContent=day;b.onclick=()=>{state.datePickerValue=iso;renderDatePicker();};grid.append(b);
+  const d=new Date(month.getFullYear(),month.getMonth(),day),iso=localISO(d),b=document.createElement("button");b.type="button";b.className="calendar-day"+(iso===state.datePickerValue?" selected":"")+(iso===ukToday()?" today":"");b.textContent=day;b.onclick=()=>{state.datePickerValue=iso;renderDatePicker();};grid.append(b);
  }
 }
 async function confirmDatePicker(){
@@ -459,7 +466,7 @@ async function confirmDatePicker(){
   const {data,error}=await db.from("menu_entries").update({entry_date:date,meal_type:type}).eq("id",id).select("*").single();
   if(error)return toast("Couldn't reschedule meal: "+error.message);
   state.missedMeals=state.missedMeals.filter(x=>x.id!==id);
-  const windowStart=state.menuStart,windowEnd=new Date(`${windowStart}T12:00:00`);windowEnd.setDate(windowEnd.getDate()+13);
+  const windowStart=state.menuStart,windowEnd=new Date(`${windowStart}T12:00:00`);windowEnd.setDate(windowEnd.getDate()+state.menuWeekCount*7-1);
   if(date<windowStart||date>localISO(windowEnd)){state.menuStart=localISO(mondayOf(new Date(`${date}T12:00:00`)));}
   await loadMenu();toast(`“${entry.name}” rescheduled to ${formatDMY(date)}.`);
  }else openMealDialog(date,type,null);
@@ -530,7 +537,7 @@ async function addPreviewedFavourite(){
  state.menuEntries.push(data);state.previewingFavourite=null;$("#favouritePreviewDialog").close();renderMenu();toast("Favourite added to menu.");
 }
 function openMealDialog(date,type,entry){
- state.editingMealId=entry?.id||null;state.activeMenuSlot=type;state.selectedMealImage=entry?.image_key|| (type==="breakfast"?"breakfast":"dinner");
+ state.editingMealId=entry?.id||null;state.mealRecipeDetails=recipeDetails(entry);state.activeMenuSlot=type;state.selectedMealImage=entry?.image_key|| (type==="breakfast"?"breakfast":"dinner");
  $("#mealDialogTitle").textContent=entry?"Edit meal":`Add ${type}`;
  $("#mealName").value=entry?.name||"";
  $("#mealType").value=type;
@@ -539,9 +546,13 @@ function openMealDialog(date,type,entry){
  updateSelectedMealArt();
  $("#mealForm .meal-delete")?.remove();
  if(entry){const del=document.createElement("button");del.type="button";del.className="text-button meal-delete";del.textContent="Delete meal";del.onclick=async()=>{if(!confirm("Delete this meal from the menu?"))return;const {error}=await db.from("menu_entries").delete().eq("id",entry.id);if(error)return toast("Couldn't delete meal: "+error.message);state.menuEntries=state.menuEntries.filter(x=>x.id!==entry.id);$("#mealDialog").close();renderMenu();};$("#mealForm").append(del);}
+ $("#mealForm .meal-view-source")?.remove();
+ if(state.mealRecipeDetails){
+  const details=state.mealRecipeDetails,view=document.createElement("button");view.type="button";view.className="text-button meal-view-source";
+  view.textContent="View recipe";view.onclick=()=>showMealRecipe({...entry,...details},details.source);$("#mealForm").append(view);
+ }
  $("#mealDialog").showModal();
 }
-function parseIngredients(raw){return raw.split(/\r?\n/).map(line=>line.trim()).filter(Boolean).map(line=>{const m=line.match(/^(.*?)\s+x\s+(.+)$/i);return {name:(m?m[1]:line).trim(),quantity:m?m[2].trim():"1"};}).filter(x=>x.name);}
 async function hasMealInSlot(date,type,excludeId=null){
  let query=db.from("menu_entries").select("id,name").eq("household_id",state.householdId).eq("entry_date",date).eq("meal_type",type);
  if(excludeId)query=query.neq("id",excludeId);
@@ -554,6 +565,7 @@ async function saveMeal(e){
  e.preventDefault();const name=$("#mealName").value.trim();if(!name)return;
  const date=$("#mealDialog").dataset.date,ingredients=parseIngredients($("#mealIngredients").value);
  if(await hasMealInSlot(date,$("#mealType").value,state.editingMealId))return;
+ if(ingredients.length&&state.mealRecipeDetails)ingredients[0]={...ingredients[0],recipe:state.mealRecipeDetails};
  const payload={household_id:state.householdId,entry_date:date,meal_type:$("#mealType").value,name:name.slice(0,90),image_key:state.selectedMealImage,ingredients,created_by:state.user.id};
  let result;
  if(state.editingMealId)result=await db.from("menu_entries").update(payload).eq("id",state.editingMealId).select("*").single();
@@ -568,14 +580,17 @@ async function saveFavouriteFrom(entry){
  if(error)toast("Meal saved, but favourite couldn't be saved: "+error.message);
  else await loadMenuFavourites();
 }
+let menuLoadVersion=0;
 async function loadMenu(){
  if(!state.householdId)return;
- const start=new Date(`${state.menuStart||localISO(mondayOf(new Date()))}T12:00:00`),end=new Date(start);end.setDate(end.getDate()+13);
- const today=localISO(new Date());
+ const household=state.householdId,version=++menuLoadVersion;
+ const start=new Date(`${state.menuStart||localISO(mondayOf(civilToday()))}T12:00:00`),end=new Date(start);end.setDate(end.getDate()+13);
+ const today=ukToday();
  const [current,missed]=await Promise.all([
   db.from("menu_entries").select("*").eq("household_id",state.householdId).gte("entry_date",localISO(start)).lte("entry_date",localISO(end)).order("entry_date"),
   db.from("menu_entries").select("*").eq("household_id",state.householdId).lt("entry_date",today).eq("is_completed",false).order("entry_date")
  ]);
+ if(version!==menuLoadVersion||household!==state.householdId)return;
  if(current.error||missed.error){console.warn(current.error||missed.error);toast("Couldn't load menu tracking. Check the 1.7.0 database update.");return;}
  state.menuEntries=current.data||[];state.missedMeals=missed.data||[];renderMenu();if($("#dashboardPanel")&&!$("#dashboardPanel").classList.contains("hidden"))renderDashboard();
 }
@@ -591,28 +606,38 @@ function renderFavouritesList(){
  if(!filtered.length){host.textContent="No favourites match that search. Try another meal name, ingredient or category.";return;}
  filtered.forEach(f=>{const row=document.createElement("div");row.className="favourite-row";const icon=document.createElement("span");setMealArt(icon,f.image_key);const content=document.createElement("div");content.className="favourite-row-content";const name=document.createElement("strong");name.textContent=f.name;const detail=document.createElement("small");detail.textContent=`${(f.ingredients||[]).length} ingredients`;content.append(name,detail);
  const categorySelect=document.createElement("select");categorySelect.className="favourite-category-select";categorySelect.setAttribute("aria-label",`Category for ${f.name}`);favouriteCategories.forEach(c=>{const o=document.createElement("option");o.value=c;o.textContent=c;o.selected=c===favouriteCategory(f);categorySelect.append(o);});categorySelect.onchange=()=>saveFavouriteCategory(f,categorySelect.value===autoFavouriteCategory(f)?null:categorySelect.value);
- const actions=document.createElement("div");actions.className="favourite-actions";const use=document.createElement("button");use.type="button";use.className="secondary-button compact";use.textContent="Add to menu";use.onclick=()=>{state.pendingFavourite=f;$("#favouritesDialog").close();openDatePicker(localISO(new Date()),"dinner","favourite");};const remove=document.createElement("button");remove.type="button";remove.className="favourite-remove";remove.textContent="×";remove.title="Remove favourite";remove.setAttribute("aria-label",`Remove ${f.name} from favourites`);remove.onclick=async()=>{if(!confirm(`Remove “${f.name}” from favourite meals? This won't delete meals already planned.`))return;const {error}=await db.from("menu_favourites").delete().eq("id",f.id);if(error)return toast("Couldn't remove favourite: "+error.message);state.menuFavourites=state.menuFavourites.filter(x=>x.id!==f.id);renderFavouritesList();toast("Favourite removed.");};actions.append(use,remove);row.append(icon,content,categorySelect,actions);host.append(row);});
+ const actions=document.createElement("div");actions.className="favourite-actions";
+ const details=recipeDetails(f);
+ if(details){const view=document.createElement("button");view.type="button";view.className="secondary-button compact";view.textContent="View recipe";view.onclick=()=>showMealRecipe({...f,...details},details.source);actions.append(view);}
+ const use=document.createElement("button");use.type="button";use.className="secondary-button compact";use.textContent="Add to menu";use.onclick=()=>{state.pendingFavourite=f;$("#favouritesDialog").close();openDatePicker(ukToday(),"dinner","favourite");};const remove=document.createElement("button");remove.type="button";remove.className="favourite-remove";remove.textContent="×";remove.title="Remove favourite";remove.setAttribute("aria-label",`Remove ${f.name} from favourites`);remove.onclick=async()=>{if(!confirm(`Remove “${f.name}” from favourite meals? This won't delete meals already planned.`))return;const {error}=await db.from("menu_favourites").delete().eq("id",f.id);if(error)return toast("Couldn't remove favourite: "+error.message);state.menuFavourites=state.menuFavourites.filter(x=>x.id!==f.id);renderFavouritesList();toast("Favourite removed.");};actions.append(use,remove);row.append(icon,content,categorySelect,actions);host.append(row);});
 }
 async function showFavourites(){await loadFavouriteCategories();await loadMenuFavourites();$("#favouriteSearch").value="";$("#favouriteCategoryFilter").innerHTML='<option value="all">All categories</option>';favouriteCategories.forEach(c=>{const o=document.createElement("option");o.value=c;o.textContent=c;$("#favouriteCategoryFilter").append(o);});renderFavouritesList();$("#favouritesDialog").showModal();}
 
 
-function mealFinderNormalise(value){return normaliseMealText(String(value||"")).replace(/[^a-z0-9\s]/g," ").replace(/\s+/g," ").trim();}
+function mealFinderNormalise(value){
+ return normaliseMealText(String(value||'')).replace(/\btomatoes\b/g,'tomato').replace(/\bpotatoes\b/g,'potato').replace(/\b(onion|carrot|pepper|egg)s\b/g,'$1');
+}
 function mealFinderIngredients(){return $('#mealFinderInput').value.split(/[,;\n]+/).map(x=>mealFinderNormalise(x)).filter(Boolean);}
-function mealIngredientMatch(recipeIngredient,have){const key=mealFinderNormalise(recipeIngredient);return have.some(h=>key===h||key.includes(h)||h.includes(key)||key.split(' ').some(w=>w.length>3&&h.split(' ').includes(w)));}
-function mealFinderCard({name,image,source,matched,missing,onView,onAdd,onSave}){
+function mealIngredientMatch(recipeIngredient,have){
+ const name=mealFinderNormalise(recipeIngredient);
+ return have.some(value=>name===value||(' '+name+' ').includes(' '+value+' '));
+}
+function mealFinderCard({name,image,source,matched,missing,listed=[],onView,onAdd,onSave}){
  const card=document.createElement('article');card.className='meal-finder-card';
  const head=document.createElement('div');head.className='meal-finder-card-head';
- const art=document.createElement('img');art.className='meal-finder-photo';art.alt='';art.loading='lazy';art.src=image||'./icon-192.png';
- const titleWrap=document.createElement('div');titleWrap.className='meal-finder-title';const title=document.createElement('strong');title.textContent=name;const score=document.createElement('small');score.textContent=`${matched.length} of ${matched.length+missing.length} ingredients available · ${source}`;titleWrap.append(title,score);head.append(art,titleWrap);card.append(head);
- const haveLine=document.createElement('p');haveLine.className='meal-finder-have';haveLine.textContent='You have: '+(matched.length?matched.join(', '):'None of the listed ingredients');card.append(haveLine);
- const missingLine=document.createElement('p');missingLine.className='meal-finder-missing';missingLine.textContent=missing.length?"You'll need: "+missing.join(', '):"You've got everything for this meal!";card.append(missingLine);
+ const art=document.createElement('img');art.className='meal-finder-photo';art.alt='';art.loading='lazy';art.src=safeURL(image)||'./icon-192.png';
+ const titleWrap=document.createElement('div');titleWrap.className='meal-finder-title';const title=document.createElement('strong');title.textContent=name;const score=document.createElement('small');score.textContent=`${matched.length} of ${matched.length+missing.length} ingredients matched · ${source}`;titleWrap.append(title,score);head.append(art,titleWrap);card.append(head);
+ const haveLine=document.createElement('p');haveLine.className='meal-finder-have';haveLine.textContent='Matches your ingredients: '+(matched.length?matched.join(', '):'None of the listed ingredients');card.append(haveLine);
+ const missingLine=document.createElement('p');missingLine.className='meal-finder-missing';missingLine.textContent=missing.length?'Other recipe ingredients: '+missing.join(', '):'All recipe ingredients matched.';card.append(missingLine);
+ if(listed.length){const line=document.createElement('p');line.textContent='Already on shared shopping lists: '+listed.join(', ');card.append(line);}
  const actions=document.createElement('div');actions.className='meal-finder-actions';const view=document.createElement('button');view.type='button';view.className='secondary-button compact';view.textContent='View recipe';view.onclick=onView;actions.append(view);
  if(missing.length){const add=document.createElement('button');add.type='button';add.className='secondary-button compact';add.textContent='Add missing to list';add.onclick=onAdd;actions.append(add);}
  if(onSave){const save=document.createElement('button');save.type='button';save.className='secondary-button compact';save.textContent='Save as favourite';save.onclick=onSave;actions.append(save);}card.append(actions);return card;
 }
+function recipeDetails(entry){return entry?.ingredients?.find(item=>item.recipe)?.recipe||null;}
 function showMealRecipe(recipe,source){
  const host=$('#mealRecipeContent');host.innerHTML='';const title=document.createElement('h3');title.textContent=recipe.name;host.append(title);
- if(recipe.image){const img=document.createElement('img');img.className='meal-recipe-image';img.src=recipe.image;img.alt=recipe.name;host.append(img);}
+ if(safeURL(recipe.image)){const img=document.createElement('img');img.className='meal-recipe-image';img.src=safeURL(recipe.image);img.alt=recipe.name;host.append(img);}
  const ingredients=document.createElement('h4');ingredients.textContent='Ingredients';host.append(ingredients);const ul=document.createElement('ul');(recipe.ingredients||[]).forEach(x=>{const li=document.createElement('li');li.textContent=[x.quantity,x.name].filter(Boolean).join(' ');ul.append(li);});host.append(ul);
  const instructions=document.createElement('h4');instructions.textContent='Method';host.append(instructions);
  const method=document.createElement('div');method.className='meal-recipe-method';
@@ -631,29 +656,84 @@ function showMealRecipe(recipe,source){
   rawMethod.split(/\n\s*\n/).filter(Boolean).forEach(part=>{const p=document.createElement('p');p.textContent=part.trim();method.append(p);});
  }
  host.append(method);
- const sourceLine=document.createElement('p');sourceLine.className='meal-recipe-source';sourceLine.textContent='Recipe source: '+source+' · Recipe data provided by TheMealDB';host.append(sourceLine);const credit=document.createElement('a');credit.href='https://www.themealdb.com/';credit.target='_blank';credit.rel='noopener';credit.textContent='TheMealDB';credit.className='meal-recipe-link';host.append(credit);
- if(recipe.url){const link=document.createElement('a');link.href=recipe.url;link.target='_blank';link.rel='noopener';link.textContent='Open original recipe';link.className='meal-recipe-link';host.append(link);}
+ const sourceLine=document.createElement('p');sourceLine.className='meal-recipe-source';sourceLine.textContent='Source: '+source+(recipe.servings?' · Serves '+recipe.servings:'');host.append(sourceLine);
+ const original=safeURL(recipe.url);if(original){const link=document.createElement('a');link.href=original;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open original recipe';link.className='meal-recipe-link';host.append(link);}
+
  $('#mealRecipeDialog').showModal();
 }
-async function saveFinderFavourite(recipe){const {error}=await db.from('menu_favourites').upsert({household_id:state.householdId,name:recipe.name,image_key:'dinner',ingredients:recipe.ingredients,created_by:state.user.id},{onConflict:'household_id,name'});if(error)return toast("Couldn't save favourite: "+error.message);await loadMenuFavourites();toast('Saved to favourite meals.');}
+async function saveFinderFavourite(recipe){
+ const details=recipeDetails(recipe)||{servings:recipe.servings||null,url:safeURL(recipe.url),source:recipe.source||'TheMealDB',instructions:recipe.instructions||''};
+ const ingredients=uniqueIngredients(recipe.ingredients||[]).map((item,index)=>index===0?{...item,recipe:details}:item);
+ const {error}=await db.from('menu_favourites').upsert({household_id:state.householdId,name:recipe.name,image_key:'dinner',ingredients,created_by:state.user.id},{onConflict:'household_id,name',ignoreDuplicates:true});
+ if(error)return toast("Couldn't save favourite: "+error.message);
+ await loadMenuFavourites();toast('Favourite is ready to use.');
+}
+function previewImportedRecipe(event){
+ event.preventDefault();
+ const form=event.currentTarget;
+ try{
+  const recipe=importRecipe(form.elements.source.value,form.elements.recipeData.value,form.elements.title.value,form.elements.servings.value);
+  $('#recipeImportDialog').close();showMealRecipe(recipe,recipe.source);
+  const actions=document.createElement('div');actions.className='dialog-actions';
+  const save=document.createElement('button');save.type='button';save.className='secondary-button';save.textContent='Save favourite';save.onclick=async()=>{save.disabled=true;try{await saveFinderFavourite(recipe);}finally{save.disabled=false;}};
+  const add=document.createElement('button');add.type='button';add.className='primary-button';add.textContent='Add ingredients';add.onclick=()=>addMealIngredients(recipe);
+  actions.append(save,add);$('#mealRecipeContent').append(actions);
+ }catch(error){msg('#recipeImportError',error instanceof SyntaxError?'That recipe data is unreadable. Paste the ingredient lines instead.':error.message,true);}
+}
+
+let mealFinderRequest=0,mealFinderController;
+async function sharedRecipeShopping(household){
+ const {data:lists,error}=await db.from('shopping_lists').select('id').eq('household_id',household).eq('is_shared',true);
+ if(error||!lists.length||household!==state.householdId)return [];
+ const ids=lists.map(list=>list.id);
+ const {data:items,error:itemsError}=await db.from('shopping_items').select('name,list_id').eq('household_id',household).in('list_id',ids).eq('is_bought',false).limit(100);
+ if(itemsError||household!==state.householdId)return [];
+ const {data:visible}=await db.from('shopping_lists').select('id').eq('household_id',household).eq('is_shared',true).in('id',ids);
+ const allowed=new Set((visible||[]).map(list=>list.id));
+ return items.filter(item=>allowed.has(item.list_id)).map(item=>mealFinderNormalise(item.name));
+}
 async function findMealsFromIngredients(){
- const have=mealFinderIngredients();const host=$('#mealFinderResults');host.innerHTML='';if(!have.length){host.textContent='Enter ingredients you have at home, separated by commas.';return;}
+ const requestId=++mealFinderRequest,household=state.householdId;
+ mealFinderController?.abort();mealFinderController=new AbortController();
+ const signal=mealFinderController.signal;
+ const deadline=setTimeout(()=>{if(requestId===mealFinderRequest)mealFinderController.abort();},10000);
+ const current=()=>requestId===mealFinderRequest&&household===state.householdId;
+ const have=mealFinderIngredients(),host=$('#mealFinderResults');host.innerHTML='';
+ if(!have.length){clearTimeout(deadline);host.textContent='Enter ingredients you have at home, separated by commas.';return;}
+ const overview=document.createElement('p');overview.textContent='Looking for meal ideas…';host.append(overview);
+ const today=ukToday(),until=civilToday();until.setDate(until.getDate()+14);
+ const [planned,shopping]=await Promise.all([
+  db.from('menu_entries').select('name,ingredients,entry_date').eq('household_id',household).gte('entry_date',today).lte('entry_date',localISO(until)).order('entry_date').limit(25),
+  sharedRecipeShopping(household).catch(()=>[]),
+ ]);
+ if(!current()){clearTimeout(deadline);return;}
+ overview.remove();
+ const plannedMeals=planned.data||[],plannedNames=new Set(plannedMeals.map(meal=>mealFinderNormalise(meal.name)));
+ const listed=ingredients=>ingredients.map(item=>item.name).filter(name=>shopping.includes(mealFinderNormalise(name)));
+ const plannedMatches=plannedMeals.filter(meal=>(meal.ingredients||[]).some(item=>mealIngredientMatch(item.name,have)));
+ if(plannedMatches.length){
+  const matches=document.createElement('p');matches.className='list-picker-intro';
+  matches.textContent='Matching meals already planned: '+plannedMatches.slice(0,5).map(meal=>meal.name+' ('+formatDMY(meal.entry_date)+')').join(', ');host.append(matches);
+ }
  const heading=document.createElement('h3');heading.className='meal-finder-section-title';heading.textContent='Your favourite meals';host.append(heading);
- const favResults=(state.menuFavourites||[]).map(f=>{const ingredients=(f.ingredients||[]).map(x=>({...x,_key:mealFinderNormalise(x.name)})).filter(x=>x._key);const matched=ingredients.filter(x=>mealIngredientMatch(x.name,have));const missing=ingredients.filter(x=>!matched.includes(x));return {f,ingredients,matched,missing,score:ingredients.length?matched.length/ingredients.length:0};}).filter(x=>x.matched.length>0).sort((a,b)=>b.score-a.score||b.matched.length-a.matched.length);
- if(!favResults.length){const empty=document.createElement('p');empty.className='list-picker-intro';empty.textContent='No saved favourites match those ingredients yet.';host.append(empty);}else favResults.forEach(r=>{const recipe={name:r.f.name,image:null,ingredients:r.ingredients.map(x=>({name:x.name,quantity:x.quantity||''})),instructions:''};host.append(mealFinderCard({name:r.f.name,image:'',source:'Your favourites',matched:r.matched.map(x=>x.name),missing:r.missing.map(x=>x.name),onView:()=>showMealRecipe(recipe,'Your saved favourite'),onAdd:()=>addMealIngredients({...recipe,ingredients:r.missing.map(x=>({name:x.name,quantity:x.quantity||'1'}))})}));});
+ const favResults=(state.menuFavourites||[]).map(f=>{const ingredients=(f.ingredients||[]).map(x=>({...x,_key:mealFinderNormalise(x.name)})).filter(x=>x._key);const matched=ingredients.filter(x=>mealIngredientMatch(x.name,have));const missing=ingredients.filter(x=>!matched.includes(x));return {f,ingredients,matched,missing,score:ingredients.length?matched.length/ingredients.length:0};}).filter(x=>x.matched.length>0).sort((a,b)=>Number(plannedNames.has(mealFinderNormalise(a.f.name)))-Number(plannedNames.has(mealFinderNormalise(b.f.name)))||b.score-a.score||b.matched.length-a.matched.length);
+ if(!favResults.length){const empty=document.createElement('p');empty.className='list-picker-intro';empty.textContent='No saved favourites match those ingredients yet.';host.append(empty);}else favResults.forEach(r=>{const recipe={name:r.f.name,image:null,ingredients:r.ingredients,...recipeDetails(r.f)};host.append(mealFinderCard({name:r.f.name,image:'',source:plannedNames.has(mealFinderNormalise(r.f.name))?'Favourite · Already planned':'Your favourites',listed:listed(r.missing),matched:r.matched.map(x=>x.name),missing:r.missing.map(x=>x.name),onView:()=>showMealRecipe(recipe,recipe.source||'Your saved favourite'),onAdd:()=>addMealIngredients({...recipe,ingredients:r.missing})}));});
  const onlineHeading=document.createElement('h3');onlineHeading.className='meal-finder-section-title';onlineHeading.textContent='More meal ideas';host.append(onlineHeading);const loading=document.createElement('p');loading.textContent='Searching recipe ideas…';host.append(loading);
  try{
-  const api='https://www.themealdb.com/api/json/v1/1';const searchTerms=have.slice(0,3);const lists=await Promise.all(searchTerms.map(async term=>{const res=await fetch(`${api}/filter.php?i=${encodeURIComponent(term.replace(/\s+/g,'_'))}`);if(!res.ok)throw new Error('Recipe search unavailable');const data=await res.json();return data.meals||[];}));
-  const ids=[...new Set(lists.flat().map(x=>x.idMeal))].slice(0,10);const details=await Promise.all(ids.map(async id=>{const res=await fetch(`${api}/lookup.php?i=${encodeURIComponent(id)}`);if(!res.ok)return null;const data=await res.json();return data.meals?.[0]||null;}));
+  const api='https://www.themealdb.com/api/json/v1/1';const searchTerms=have.slice(0,3);const lists=await Promise.all(searchTerms.map(async term=>{const res=await fetch(`${api}/filter.php?i=${encodeURIComponent(term.replace(/\s+/g,'_'))}`,{signal});if(!res.ok)throw new Error('Recipe search unavailable');const data=await res.json();return data.meals||[];}));
+  const ids=[...new Set(lists.flat().map(x=>x.idMeal))].slice(0,10);const details=await Promise.all(ids.map(async id=>{const res=await fetch(`${api}/lookup.php?i=${encodeURIComponent(id)}`,{signal});if(!res.ok)return null;const data=await res.json();return data.meals?.[0]||null;}));
   const recipes=details.filter(Boolean).map(m=>{const ingredients=[];for(let i=1;i<=20;i++){const name=(m[`strIngredient${i}`]||'').trim();if(name)ingredients.push({name,quantity:(m[`strMeasure${i}`]||'').trim()});}const matched=ingredients.filter(x=>mealIngredientMatch(x.name,have));const missing=ingredients.filter(x=>!matched.includes(x));return {id:m.idMeal,name:m.strMeal,image:m.strMealThumb,ingredients,matched,missing,instructions:m.strInstructions||'',url:m.strSource||m.strYoutube||''};}).filter(x=>x.matched.length>0).sort((a,b)=>(b.matched.length/Math.max(1,b.ingredients.length))-(a.matched.length/Math.max(1,a.ingredients.length))||b.matched.length-a.matched.length);
+  if(!current())return;
   loading.remove();if(!recipes.length){const none=document.createElement('p');none.className='list-picker-intro';none.textContent='No online recipes matched those ingredients. Try adding a main ingredient such as chicken, potato or pasta.';host.append(none);}
-  recipes.slice(0,8).forEach(r=>host.append(mealFinderCard({name:r.name,image:r.image,source:'TheMealDB',matched:r.matched.map(x=>x.name),missing:r.missing.map(x=>x.name),onView:()=>showMealRecipe(r,'TheMealDB'),onAdd:()=>addMealIngredients({...r,ingredients:r.missing.map(x=>({name:x.name,quantity:x.quantity||'1'}))}),onSave:()=>saveFinderFavourite(r)})));
- }catch(error){loading.textContent='Online recipe search is temporarily unavailable. Your saved favourite matches are still shown.';console.warn('Meal finder online search failed',error);}
+  recipes.slice(0,8).forEach(r=>host.append(mealFinderCard({name:r.name,image:r.image,source:'TheMealDB',listed:listed(r.missing),matched:r.matched.map(x=>x.name),missing:r.missing.map(x=>x.name),onView:()=>showMealRecipe(r,'TheMealDB'),onAdd:()=>addMealIngredients({...r,ingredients:r.missing}),onSave:()=>saveFinderFavourite(r)})));
+ }catch(error){if(!current())return;loading.textContent='Online recipe search is temporarily unavailable. Your saved favourite matches are still shown.';console.warn('Meal finder online search failed',error);}
+ finally{clearTimeout(deadline);}
+ if(!current())return;
  const bbc=document.createElement('a');bbc.className='meal-finder-bbc-link';bbc.href=`https://www.bbcgoodfood.com/search?q=${encodeURIComponent(have.join(' '))}`;bbc.target='_blank';bbc.rel='noopener';bbc.textContent='Find more ideas on BBC Good Food ↗';host.append(bbc);
  const sw=document.createElement('a');sw.className='meal-finder-bbc-link';sw.href=`https://www.google.com/search?q=${encodeURIComponent('Slimming World recipes '+have.join(' '))}`;sw.target='_blank';sw.rel='noopener';sw.textContent='Search for Slimming World-style recipes ↗';host.append(sw);
 }
 async function openMealFinder(){
- await loadMenuFavourites();
+ ++mealFinderRequest;await loadMenuFavourites();
  $("#mealFinderInput").value="";$("#mealFinderResults").innerHTML="";
  $("#mealFinderDialog").showModal();
 }
@@ -662,17 +742,32 @@ async function addMealIngredients(entry){
  const ingredients=entry.ingredients||[];if(!ingredients.length)return toast("No ingredients saved for this meal yet.");
  const {data:lists,error}=await db.from("shopping_lists").select("*").eq("household_id",state.householdId).order("created_at");
  if(error||!lists?.length)return toast("Couldn't load your shopping lists.");
- state.pendingMealIngredients=entry;state.selectedShoppingListId=state.currentListId||lists[0].id;
+  const servings=entry.servings||recipeDetails(entry)?.servings;
+ state.pendingMealIngredients={...entry,servings};state.selectedShoppingListId=lists.some(list=>list.id===state.currentListId)?state.currentListId:lists[0].id;
+ $('#ingredientPortions').hidden=!servings;$('#ingredientServings').value=servings||'';
+ $('#ingredientServings').setAttribute('aria-label',servings?'Servings, originally '+servings:'Servings');
  const host=$("#shoppingListChoices");host.innerHTML="";
  lists.forEach(list=>{const b=document.createElement("button");b.type="button";b.className="shopping-list-choice"+(list.id===state.selectedShoppingListId?" selected":"");const icon=document.createElement("span");icon.className="shopping-list-choice-icon";icon.textContent=list.is_shared?"👥":"🔒";const info=document.createElement("span");info.className="shopping-list-choice-info";const name=document.createElement("strong");name.textContent=list.name;const desc=document.createElement("small");desc.textContent=list.is_shared?"Shared with your household":"Private list";info.append(name,desc);const tick=document.createElement("span");tick.className="shopping-list-choice-check";tick.textContent=list.id===state.selectedShoppingListId?"✓":"";b.append(icon,info,tick);b.onclick=()=>{state.selectedShoppingListId=list.id;host.querySelectorAll(".shopping-list-choice").forEach(x=>{const yes=x===b;x.classList.toggle("selected",yes);x.querySelector(".shopping-list-choice-check").textContent=yes?"✓":"";});$("#confirmListPicker").disabled=false;};host.append(b);});
  $("#confirmListPicker").disabled=!state.selectedShoppingListId;$("#shoppingListPickerDialog").showModal();
 }
 async function confirmMealIngredients(){
- const entry=state.pendingMealIngredients;if(!entry)return;const targetId=state.selectedShoppingListId;
- const {data:target,error:targetError}=await db.from("shopping_lists").select("*").eq("id",targetId).single();if(targetError||!target)return toast("Couldn't find that shopping list.");
- const btn=$("#confirmListPicker");btn.disabled=true;btn.textContent="Adding…";let failures=0;
- for(const ing of entry.ingredients||[]){const numeric=Number(ing.quantity),itemName=Number.isFinite(numeric)&&numeric>0?ing.name:`${ing.name} (${ing.quantity})`,addQty=Number.isFinite(numeric)&&numeric>0?Math.max(1,Math.round(numeric)):1;const {data:existing,error:lookupError}=await db.from("shopping_items").select("*").eq("list_id",target.id).ilike("name",itemName).maybeSingle();if(lookupError){failures++;continue;}if(existing){const {error}=await db.from("shopping_items").update({quantity:existing.quantity+addQty,updated_by:state.user.id,updated_at:new Date().toISOString()}).eq("id",existing.id);if(error)failures++;}else{const {error}=await db.from("shopping_items").insert({household_id:state.householdId,list_id:target.id,name:itemName,quantity:addQty,is_bought:false,category:await categoryForNewItem(itemName),created_by:state.user.id,updated_by:state.user.id});if(error)failures++;}}
- $("#shoppingListPickerDialog").close();btn.textContent="Add ingredients";btn.disabled=false;state.pendingMealIngredients=null;if(target.id===state.currentListId)await refreshCurrentList();toast(failures?`Added with ${failures} ingredient error(s).`:`Ingredients added to ${target.name}.`);
+ const entry=state.pendingMealIngredients,targetId=state.selectedShoppingListId,button=$('#confirmListPicker');
+ if(!entry||!targetId||button.disabled)return;
+ const servings=$('#ingredientServings');
+ if(entry.servings&&!servings.reportValidity())return;
+ const items=shoppingIngredients(entry.ingredients,entry.servings,Number(servings.value));
+ if(!items.length||items.length>100||items.some(item=>item.name.length>240))return toast('Review the ingredient lines before adding them.');
+ busy(button,true,'Adding…');
+ try{
+  const payload=[];
+  for(const item of items)payload.push({...item,category:await categoryForNewItem(item.name)});
+  const {data,error}=await db.rpc('add_recipe_shopping_items',{p_household_id:state.householdId,p_list_id:String(targetId),p_items:payload});
+  if(error)throw error;
+  $('#shoppingListPickerDialog').close();state.pendingMealIngredients=null;
+  if(targetId===state.currentListId)await refreshCurrentList();
+  toast(data?data+' ingredient'+(data===1?'':'s')+' added.':'These ingredients are already on that list.');
+ }catch{toast("Couldn't add ingredients. Check the connection and try again.");}
+ finally{busy(button,false);}
 }
 
 const DEFAULT_SHOP_CATEGORIES=["Fruit & Veg","Meat & Fish","Dairy & Eggs","Bakery","Frozen","Tins & Dry Goods","Drinks","Snacks","Household","Other"];
@@ -854,7 +949,7 @@ function renderCalendarShifts(){
   const row=document.createElement("div");row.className="calendar-shift-row";
   const date=document.createElement("strong");
   const start=new Date(shift.start),end=new Date(shift.end);
-  date.textContent=shift.start?.includes("T")?start.toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short"}):start.toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short"});
+  date.textContent=shift.start?.includes("T")?start.toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short"}):start.toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"Europe/London"});
   const finishBlock=document.createElement("div");finishBlock.className="calendar-shift-finish";
   if(shift.end?.includes("T")&&!Number.isNaN(end.getTime())){
    const finishMinutes=end.getHours()*60+end.getMinutes();
@@ -958,11 +1053,11 @@ function handleCalendarReturn(){
 function updateDashboardDateTime(){
  const now=new Date(),dateEl=$("#dashboardDate"),clockEl=$("#dashboardClock");
  if(dateEl)dateEl.textContent=now.toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short"});
- if(clockEl)clockEl.textContent=now.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false});
+ if(clockEl)clockEl.textContent=now.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"Europe/London"});
 }
 
 function renderDashboard(){
- const today=new Date(),tomorrow=new Date(today);tomorrow.setDate(tomorrow.getDate()+1);
+ const today=civilToday(),tomorrow=new Date(today);tomorrow.setDate(tomorrow.getDate()+1);
  const todayISO=localISO(today),tomorrowISO=localISO(tomorrow);
  const remaining=state.items.filter(x=>!x.is_bought).length;
  updateDashboardDateTime();
@@ -973,7 +1068,7 @@ function renderDashboard(){
  const plannedDinnerDates=new Set(state.menuEntries.filter(x=>x.meal_type==="dinner").map(x=>x.entry_date));
  const menuStart=new Date(`${state.menuStart||localISO(mondayOf(today))}T12:00:00`);
  const menuEnd=new Date(menuStart);menuEnd.setDate(menuEnd.getDate()+13);
- const daysAvailable=Math.max(0,Math.floor((new Date(localISO(menuEnd)+"T12:00:00")-new Date(todayISO+"T12:00:00"))/86400000)+1);
+ const daysAvailable=Math.max(0,Math.round((new Date(localISO(menuEnd)+"T12:00:00")-new Date(todayISO+"T12:00:00"))/86400000)+1);
  let consecutive=0,firstMissing=null;
  for(let offset=0;offset<daysAvailable;offset++){
   const date=new Date(today);date.setDate(date.getDate()+offset);const key=localISO(date);
@@ -1073,11 +1168,12 @@ function activityDescription(a){
 function renderActivity(){const host=$("#activity");host.innerHTML="";state.activity.slice(0,12).forEach(a=>{const row=document.createElement("div");row.className="activity-row";const av=document.createElement("span");av.className="activity-avatar";av.textContent=(a.display_name||"?")[0];const cp=document.createElement("span");cp.className="activity-copy";const b=document.createElement("strong");b.textContent=(a.display_name||"Someone")+" ";cp.append(b,document.createTextNode(activityDescription(a)));const tm=document.createElement("span");tm.className="activity-time";tm.textContent=new Date(a.created_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});row.append(av,cp,tm);host.append(row);});if(!state.activity.length)host.textContent="Your list activity will appear here.";const dash=$("#dashboardActivity");if(dash)dash.innerHTML=host.innerHTML;}
 async function refreshActivity(){
  if(!state.user||!state.householdId)return;
+ const household=state.householdId,list=state.currentListId;
  const [{data,error},{data:members}] = await Promise.all([
   db.from("activity_events").select("*").eq("household_id",state.householdId).eq("list_id",state.currentListId).order("created_at",{ascending:false}).limit(12),
   db.from("household_members").select("user_id,display_name").eq("household_id",state.householdId)
  ]);
- if(error||!data)return;
+ if(error||!data||household!==state.householdId||list!==state.currentListId)return;
  const names=Object.fromEntries((members||[]).map(x=>[x.user_id,x.display_name]));
  state.activity=data.map(x=>({...x,display_name:names[x.actor_id]||"Household member"}));
  renderActivity();
@@ -1093,20 +1189,24 @@ async function load(){
  state.members=mr.data||[];state.member=state.members.find(x=>x.user_id===state.user.id)||state.member;
  state.partner=state.members.find(x=>x.user_id!==state.user.id)||null;state.household=hr.data;
  const saved=localStorage.getItem(`lb-current-list-${state.householdId}`);state.currentListId=state.lists.some(x=>x.id===saved)?saved:(state.lists.find(x=>x.is_shared)?.id||state.lists[0].id);
- showApp();renderListControls();await refreshCurrentList();await refreshListStatus();$("#syncLabel").textContent="Live sync connected";
+ showApp();renderListControls();await loadHouseholdCategories();await refreshCurrentList();void backfillItemCategories();await refreshListStatus();$("#syncLabel").textContent=navigator.onLine?"Connecting…":"Offline";
 }
+let listStatusVersion=0;
 async function refreshListStatus(){
  if(!state.user||!state.householdId)return;
+ const household=state.householdId,version=++listStatusVersion;
  const [sr,shr]=await Promise.all([
   db.from("shopping_list_state").select("household_id,list_version,updated_at").eq("household_id",state.householdId).maybeSingle(),
   db.from("shopping_list_shares").select("id,household_id,list_version,sender_id,recipient_id,created_at").eq("household_id",state.householdId).order("created_at",{ascending:false}).limit(1).maybeSingle()
  ]);
- if(sr.error||shr.error)return;
- state.listStatus=sr.data||null;state.latestShare=shr.data||null;state.latestApproval=null;
- if(state.latestShare){
-  const {data,error}=await db.from("shopping_list_approvals").select("household_id,list_version,user_id,approved_at").eq("household_id",state.householdId).eq("list_version",state.latestShare.list_version).eq("user_id",state.latestShare.recipient_id).maybeSingle();
-  if(!error)state.latestApproval=data||null;
+ if(sr.error||shr.error||household!==state.householdId||version!==listStatusVersion)return;
+ const share=shr.data;let approval=null;
+ if(share){
+  const {data,error}=await db.from("shopping_list_approvals").select("household_id,list_version,user_id,approved_at").eq("household_id",state.householdId).eq("list_version",share.list_version).eq("user_id",share.recipient_id).maybeSingle();
+  if(!error)approval=data||null;
  }
+ if(household!==state.householdId||version!==listStatusVersion)return;
+ state.listStatus=sr.data||null;state.latestShare=share||null;state.latestApproval=approval;
  renderListStatus();
 }
 function updateCompactListStatus(kind,symbol,title){
@@ -1181,24 +1281,40 @@ async function setEditing(editing){
  $("#selfPerson").classList.toggle("editing",!!editing);
 }
 function subscribe(){
- if(state.channel)db.removeChannel(state.channel);
- state.channel=db.channel("home-"+state.householdId,{config:{presence:{key:state.user.id}}})
+ if(state.channel)return;
+ const household=state.householdId,user=state.user.id;
+ const current=()=>household===state.householdId&&user===state.user?.id;
+ state.channel=db.channel("home-"+household,{config:{presence:{key:state.user.id}}})
  .on("presence",{event:"sync"},updatePresence)
- .on("postgres_changes",{event:"*",schema:"public",table:"household_members",filter:`household_id=eq.${state.householdId}`},async()=>{const {data}=await db.from("household_members").select("user_id,display_name,joined_at").eq("household_id",state.householdId);if(data){state.members=data;state.partner=data.find(m=>m.user_id!==state.user.id)||null;showApp();}})
- .on("postgres_changes",{event:"*",schema:"public",table:"shopping_lists",filter:`household_id=eq.${state.householdId}`},async()=>{const {data}=await db.from("shopping_lists").select("*").eq("household_id",state.householdId).order("created_at");if(data){state.lists=data;if(!state.lists.some(x=>x.id===state.currentListId))state.currentListId=state.lists.find(x=>x.is_shared)?.id||state.lists[0]?.id;renderListControls();await refreshCurrentList();}})
+ .on("postgres_changes",{event:"*",schema:"public",table:"household_members",filter:`household_id=eq.${state.householdId}`},async()=>{const {data}=await db.from("household_members").select("user_id,display_name,joined_at").eq("household_id",state.householdId);if(data&&current()){state.members=data;state.partner=data.find(m=>m.user_id!==state.user.id)||null;showApp();}})
+ .on("postgres_changes",{event:"*",schema:"public",table:"shopping_lists",filter:`household_id=eq.${state.householdId}`},async()=>{const {data}=await db.from("shopping_lists").select("*").eq("household_id",state.householdId).order("created_at");if(data&&current()){state.lists=data;if(!state.lists.some(x=>x.id===state.currentListId)){state.currentListId=state.lists.find(x=>x.is_shared)?.id||state.lists[0]?.id; state.items=[];state.activity=[];renderItems();renderActivity();}renderListControls();await refreshCurrentList();}})
  .on("postgres_changes",{event:"*",schema:"public",table:"shopping_items",filter:`household_id=eq.${state.householdId}`},async()=>{await refreshCurrentList();await refreshListStatus();})
- .on("postgres_changes",{event:"*",schema:"public",table:"activity_events",filter:`household_id=eq.${state.householdId}`},async()=>{const {data}=await db.from("activity_events").select("*").eq("household_id",state.householdId).eq("list_id",state.currentListId).order("created_at",{ascending:false}).limit(12);const {data:ms}=await db.from("household_members").select("user_id,display_name").eq("household_id",state.householdId);const names=Object.fromEntries((ms||[]).map(x=>[x.user_id,x.display_name]));state.activity=(data||[]).map(x=>({...x,display_name:names[x.actor_id]||"Household member"}));renderActivity();})
- .on("postgres_changes",{event:"INSERT",schema:"public",table:"share_events",filter:`household_id=eq.${state.householdId}`},payload=>{if(payload.new.recipient_id===state.user.id)appNotice("Luke & Beth Shopping List","Your partner shared the shopping list.");})
+ .on("postgres_changes",{event:"*",schema:"public",table:"activity_events",filter:"household_id=eq."+state.householdId},()=>refreshActivity())
+ .on("postgres_changes",{event:"*",schema:"public",table:"menu_entries",filter:"household_id=eq."+state.householdId},()=>{if(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden"))void loadMenu();})
+
+ .on("postgres_changes",{event:"INSERT",schema:"public",table:"share_events",filter:`household_id=eq.${state.householdId}`},payload=>{if(current()&&payload.new.recipient_id===user)appNotice("Luke & Beth Shopping List","Your partner shared the shopping list.");})
  .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_state",filter:`household_id=eq.${state.householdId}`},()=>refreshListStatus())
- .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_shares",filter:`household_id=eq.${state.householdId}`},payload=>{if(payload.new?.recipient_id===state.user.id)state.approvalDismissed=false;refreshListStatus();})
+ .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_shares",filter:`household_id=eq.${state.householdId}`},payload=>{if(current()&&payload.new?.recipient_id===user)state.approvalDismissed=false;refreshListStatus();})
  .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_approvals",filter:`household_id=eq.${state.householdId}`},()=>refreshListStatus())
- .subscribe(async status=>{if(status==="SUBSCRIBED"){await setEditing(false);$("#syncLabel").textContent="Live sync connected";}});
+ .subscribe(async status=>{
+  if(!current())return;
+  if(status==="SUBSCRIBED"){state.homeConnected=true;$("#syncLabel").textContent="Live sync connected";await setEditing(false);void refreshCurrentList();void refreshListStatus();}
+  else if(["CHANNEL_ERROR","TIMED_OUT","CLOSED"].includes(status)){state.homeConnected=false;$("#syncLabel").textContent="Reconnecting…";}
+ });
 }
 async function enter(){const {data,error}=await db.from("household_members").select("*").eq("user_id",state.user.id).limit(1);if(error)throw error;if(!data?.length){state.member={display_name:$("#authName").value.trim()||state.user.user_metadata?.display_name||state.user.email.split("@")[0]};setup();return;}state.member=data[0];state.householdId=data[0].household_id;await load();subscribe();}
 async function auth(e){e.preventDefault();const btn=$("#authSubmit");busy(btn,true,"Connecting…");msg("#authMessage","");try{const email=$("#authEmail").value.trim(),password=$("#authPassword").value,name=$("#authName").value.trim();if(state.authMode==="signup"){const {data,error}=await db.auth.signUp({email,password,options:{data:{display_name:name}}});if(error)throw error;if(!data.session){msg("#authMessage","Account created. Check your email to confirm it, then come back and sign in.");return;}state.user=data.user;state.member={display_name:name};setup();}else{const {data,error}=await db.auth.signInWithPassword({email,password});if(error)throw error;state.user=data.user;await enter();}}catch(e){msg("#authMessage",e.message,true);}finally{busy(btn,false);}}
 async function createHome(){const b=$("#createHousehold");busy(b,true,"Creating…");msg("#setupMessage","");try{const {data,error}=await db.rpc("create_household",{p_display_name:state.member.display_name});if(error)throw error;const r=Array.isArray(data)?data[0]:data;state.householdId=r.household_id;msg("#setupMessage","Household created! Your private invite code is "+r.invite_code+". Send it to Beth.");const cp=document.createElement("button");cp.className="secondary-button";cp.textContent="Copy invite code";cp.onclick=()=>navigator.clipboard.writeText(r.invite_code).then(()=>toast("Invite code copied."));$("#setupMessage").append(document.createElement("br"),cp);await load();subscribe();}catch(e){msg("#setupMessage",e.message,true);}finally{busy(b,false);}}
 async function joinHome(){const code=$("#inviteCode").value.trim().toUpperCase();if(!code)return msg("#setupMessage","Enter the invite code first.",true);const b=$("#joinHousehold");busy(b,true,"Joining…");try{const {data,error}=await db.rpc("join_household",{p_invite_code:code,p_display_name:state.member.display_name});if(error)throw error;state.householdId=data;await load();subscribe();toast("You've joined the shared list!");}catch(e){msg("#setupMessage",e.message,true);}finally{busy(b,false);}}
-async function signOut(){if(state.channel)await db.removeChannel(state.channel);await db.auth.signOut();state.user=null;state.member=null;state.householdId=null;state.items=[];loggedOut();}
+async function signOut(){
+ const channels=[state.channel,state.loungeChannel].filter(Boolean);
+ state.channel=null;state.loungeChannel=null;state.user=null;state.member=null;state.householdId=null;
+ state.items=[];state.lists=[];state.activity=[];state.menuEntries=[];state.menuFavourites=[];state.missedMeals=[];state.currentListId=null;
+ state.homeConnected=false;state.members=[];state.household=null;state.partner=null;state.latestShare=null;state.latestApproval=null;state.listStatus=null;
+ ++mealFinderRequest;mealFinderController?.abort();
+ resetLounge();renderLoungeMessages();renderItems();renderActivity();loggedOut();
+ await Promise.all(channels.map(channel=>db.removeChannel(channel)));await db.auth.signOut();
+}
 function updateAuthMode(){
  const signingUp=state.authMode==="signup";
  $("#authNameField").classList.toggle("hidden",!signingUp);
@@ -1207,41 +1323,100 @@ function updateAuthMode(){
  $("#authModeToggle").textContent=signingUp?"Already registered? Sign in":"New here? Create an account";
  $("#authPassword").autocomplete=signingUp?"new-password":"current-password";
 }
+const LOUNGE_FIELDS="id,household_id,sender_id,sender_type,sender_name,message,created_at";
+const DIRECT_FIELDS="id,household_id,sender_id,recipient_id,message,created_at";
+const LOUNGE_PAGE=150;
+let loungeReadVersion=0,loungeStatusVersion=0,loungeHistoryGeneration=0,deviceGeneration=0,deviceExpiry,aiTypingExpiry;
+let retryLoungeMessage=null,deviceDisabled=false;
+const delayedGromit=new Set();
+function resetLounge(){
+ ++loungeReadVersion;++loungeStatusVersion;++loungeHistoryGeneration;++deviceGeneration;
+ deviceDisabled=false;$("#enableDeviceStatus").hidden=true;clearTimeout(aiTypingExpiry);clearTimeout(deviceExpiry);delayedGromit.clear();loungeRemoteTyping.clear();
+ state.loungeMessages=[];state.loungeDirectMessages=[];state.loungeLoaded=false;state.loungeHasOlder=false;state.loungeLoadingOlder=false;
+ state.loungeRemoteAICharactersTyping.clear();
+ retryLoungeMessage=null;$("#retryLoungeReply").hidden=true;$("#loungeMessageInput").value="";
+ $("#loungeUsage").textContent="";$("#adventureTitle").textContent="";$("#adventureChapter").textContent="Today’s adventure will appear when the Lounge connects.";$("#adventureEarlier").textContent="";
+ $("#deviceStatus").textContent="Disconnected";$("#readDeviceStatus").hidden=true;$("#disableDeviceStatus").hidden=true;
+}
+function loungeQuery(table,fields,household){
+ return db.from(table).select(fields).eq("household_id",household).order("created_at",{ascending:false}).order("id",{ascending:false}).limit(LOUNGE_PAGE);
+}
 async function loadLoungeMessages(){
- if(!state.householdId)return;
- const host=$("#loungeMessages");
- const {data,error}=await db.from("household_lounge_messages").select("id,household_id,sender_id,sender_type,sender_name,message,created_at").eq("household_id",state.householdId).order("created_at",{ascending:false}).limit(150);
- if(error){
-  host.innerHTML="";const note=document.createElement("div");note.className="lounge-empty";note.innerHTML="<span>🛠️</span><strong>One small setup step remains</strong><p>The Lounge database hasn't been installed yet. Run the 1.7.21.0 SQL setup supplied with this update, then reopen the Lounge.</p>";host.append(note);$("#loungeStatus").textContent="Waiting for the Lounge database setup.";state.loungeLoaded=false;return;
- }
- state.loungeMessages=(data||[]).reverse();state.loungeHasOlder=(data||[]).length===150;
- const {data:directData,error:directError}=await db.from("household_lounge_direct_messages").select("id,household_id,sender_id,recipient_id,message,created_at").eq("household_id",state.householdId).order("created_at",{ascending:false}).limit(150);
- if(directError){console.warn("Direct Lounge messages unavailable:",directError.message);state.loungeDirectMessages=[];}else{state.loungeDirectMessages=(directData||[]).reverse().filter(m=>m.sender_id===state.user.id||m.recipient_id===state.user.id);}
- updateLoungeHistoryButton();renderLoungeMessages();state.loungeLoaded=true;if(!state.loungeChannel)setLoungeStatus("Connecting…","connecting");
+ const household=state.householdId,user=state.user?.id;
+ if(!household||!user)return;
+ const version=++loungeReadVersion,previousIds=new Set(state.loungeMessages.map(row=>row.id));
+ const [shared,direct]=await Promise.all([
+  loungeQuery("household_lounge_messages",LOUNGE_FIELDS,household),
+  loungeQuery("household_lounge_direct_messages",DIRECT_FIELDS,household).or("sender_id.eq."+user+",recipient_id.eq."+user),
+ ]);
+ if(version!==loungeReadVersion||household!==state.householdId||user!==state.user?.id)return;
+ if(shared.error){if(!state.loungeLoaded)setLoungeStatus("Couldn’t load the Lounge. Try reopening it.","disconnected");return;}
+ // Replace on a gap greater than one page, otherwise keep the older pages already loaded.
+ const ids=new Set(shared.data.map(row=>row.id));
+ const overlap=state.loungeMessages.some(row=>ids.has(row.id));
+ const kept=overlap?state.loungeMessages:state.loungeMessages.filter(row=>!previousIds.has(row.id));
+ state.loungeMessages=mergeMessages(kept,shared.data);
+ if(!overlap)state.loungeHasOlder=shared.data.length===LOUNGE_PAGE;
+ if(!direct.error)state.loungeDirectMessages=mergeMessages(state.loungeDirectMessages,direct.data.filter(row=>row.sender_id===user||row.recipient_id===user));
+ state.loungeLoaded=true;updateLoungeHistoryButton();renderLoungeMessages();
 }
 async function loadOlderLoungeMessages(){
- if(!state.householdId||!state.loungeHasOlder||state.loungeLoadingOlder||!state.loungeMessages.length)return;
- state.loungeLoadingOlder=true;const button=$("#loadOlderLoungeMessages");if(button){button.disabled=true;button.textContent="Loading older messages…";}
- const host=$("#loungeMessages"),oldHeight=host.scrollHeight,oldTop=host.scrollTop;
+ const household=state.householdId,oldest=state.loungeMessages[0],generation=loungeHistoryGeneration;
+ if(!household||!state.loungeHasOlder||state.loungeLoadingOlder||!oldest)return;
+ state.loungeLoadingOlder=true;updateLoungeHistoryButton();
  try{
-  const oldest=state.loungeMessages[0].created_at;
-  const {data,error}=await db.from("household_lounge_messages").select("id,household_id,sender_id,sender_type,sender_name,message,created_at").eq("household_id",state.householdId).lt("created_at",oldest).order("created_at",{ascending:false}).limit(150);
+  const {data,error}=await loungeQuery("household_lounge_messages",LOUNGE_FIELDS,household)
+   .or("created_at.lt."+oldest.created_at+",and(created_at.eq."+oldest.created_at+",id.lt."+oldest.id+")");
+  if(generation!==loungeHistoryGeneration||household!==state.householdId)return;
   if(error)throw error;
-  const older=(data||[]).reverse();const known=new Set(state.loungeMessages.map(m=>m.id));state.loungeMessages=[...older.filter(m=>!known.has(m.id)),...state.loungeMessages];state.loungeHasOlder=(data||[]).length===150;
-  renderLoungeMessages(true);host.scrollTop=oldTop+(host.scrollHeight-oldHeight);updateLoungeHistoryButton();
- }catch(error){console.warn("Could not load older Lounge messages:",error);toast("Couldn't load older Lounge messages. Please try again.");}
- finally{state.loungeLoadingOlder=false;updateLoungeHistoryButton();}
+  const host=$("#loungeMessages"),oldHeight=host.scrollHeight,oldTop=host.scrollTop;
+  state.loungeMessages=mergeMessages(state.loungeMessages,data);state.loungeHasOlder=data.length===LOUNGE_PAGE;
+  renderLoungeMessages(true);host.scrollTop=oldTop+(host.scrollHeight-oldHeight);
+ }catch{if(generation===loungeHistoryGeneration)toast("Couldn’t load earlier messages. Please try again.");}
+ finally{if(generation===loungeHistoryGeneration){state.loungeLoadingOlder=false;updateLoungeHistoryButton();}}
 }
+async function refreshLoungeStatus(action="status"){
+ const household=state.householdId,user=state.user?.id;
+ if(!household||!user)return;
+ const version=++loungeStatusVersion,generation=deviceGeneration;
+ const {data,error}=await db.functions.invoke("lounge-ai",{body:{household_id:household,action}});
+ if(version!==loungeStatusVersion||household!==state.householdId||user!==state.user?.id)return;
+ if(error||!data?.adventure){
+  $("#loungeUsage").textContent="AI usage unavailable";
+  if(!$("#adventureTitle").textContent)$("#adventureChapter").textContent="Today’s adventure is temporarily unavailable.";
+  if(action==="device_status"&&generation===deviceGeneration)$("#deviceStatus").textContent="Status unavailable";
+  return;
+ }
+ $("#loungeUsage").textContent=data.used+" / "+data.limit+" AI requests in the last 24 hours";
+ $("#adventureTitle").textContent=data.adventure.title;
+ $("#adventureChapter").textContent=data.adventure.chapter;
+ $("#adventureEarlier").textContent=data.adventure.earlier.join(" ");
+ $("#adventureEarlier").hidden=!data.adventure.earlier.length;
+ if(generation!==deviceGeneration||deviceDisabled)return;
+ const device=data.device||{status:"disconnected"};
+ const read=$("#readDeviceStatus"),disable=$("#disableDeviceStatus"),status=$("#deviceStatus");
+ read.hidden=device.status==="disconnected";
+ if(device.status==="connected"){
+  const time=new Date(device.checkedAt).toLocaleTimeString("en-GB",{timeZone:"Europe/London",hour:"2-digit",minute:"2-digit"});
+  status.textContent="Switch "+device.deviceStatus+" · Checked "+time+" UK time";disable.hidden=false;
+  clearTimeout(deviceExpiry);deviceExpiry=setTimeout(()=>{status.textContent="Status stale · Last checked "+time+" UK time";},120000);
+ }else if(device.status!=="available"||disable.hidden){
+  status.textContent={available:"Available on request",disconnected:"Disconnected",unavailable:"Status unavailable"}[device.status]||"Unavailable";
+  if(device.status==="disconnected"){disable.hidden=true;clearTimeout(deviceExpiry);}
+ }
+}
+
 function updateLoungeHistoryButton(){const button=$("#loadOlderLoungeMessages");if(!button)return;button.hidden=!state.loungeHasOlder;button.disabled=state.loungeLoadingOlder;button.textContent=state.loungeLoadingOlder?"Loading older messages…":"↑ Load previous messages";}
 
 function renderLoungeMessages(keepPosition=false){
- const host=$("#loungeMessages");if(!host)return;host.innerHTML="";
+ const host=$("#loungeMessages");if(!host)return;
+ const top=host.scrollTop,atEnd=host.scrollHeight-host.clientHeight-top<64;host.innerHTML="";
  const names=Object.fromEntries((state.members||[]).map(m=>[m.user_id,m.display_name||"Household member"]));
- if(!state.loungeMessages.length){const empty=document.createElement("div");empty.className="lounge-empty";empty.innerHTML="<span>💬</span><strong>It's lovely and quiet in here.</strong><p>Send the first message to get the conversation started.</p>";host.append(empty);}
- [...state.loungeMessages,...state.loungeDirectMessages].sort((a,b)=>new Date(a.created_at)-new Date(b.created_at)).forEach(item=>{const direct=!!item.recipient_id;const character=item.sender_type==="character";const mine=!character&&item.sender_id===state.user?.id;const characterName=character?(item.sender_name==="Alfred"?"Wallace":item.sender_name):"";const row=document.createElement("article");row.className="lounge-message-row"+(mine?" mine":"")+(direct?" lounge-direct-message":"")+(character?" lounge-character-message lounge-"+(characterName||"character").toLowerCase():"");const avatar=character?document.createElement("img"):document.createElement("span");avatar.className="lounge-message-avatar"+(character?" lounge-avatar-image":"");if(character){avatar.src=characterName==="Gromit"?"./images/gromit-avatar.png":"./images/wallace-avatar.png";avatar.alt=characterName;}else avatar.textContent=(names[item.sender_id]||"?").slice(0,1).toUpperCase();const bubble=document.createElement("div");bubble.className="lounge-message-bubble";const meta=document.createElement("div");meta.className="lounge-message-meta";const who=document.createElement("strong");who.textContent=direct?(mine?`You → ${names[item.recipient_id]||"household member"}`:`${names[item.sender_id]||"Household member"} → You`):(mine?"You":(character?characterName:(names[item.sender_id]||"Household member")));const time=document.createElement("time");time.dateTime=item.created_at;time.textContent=new Date(item.created_at).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});meta.append(who,time);const body=document.createElement("p");body.textContent=item.message;bubble.append(meta,body);row.append(avatar,bubble);host.append(row);});
+ if(!state.loungeMessages.length&&!state.loungeDirectMessages.length){const empty=document.createElement("div");empty.className="lounge-empty";empty.innerHTML="<span>💬</span><strong>It's lovely and quiet in here.</strong><p>Send the first message to get the conversation started.</p>";host.append(empty);}
+ mergeMessages(state.loungeMessages,state.loungeDirectMessages.map(row=>({...row,id:"direct-"+row.id}))).filter(row=>!delayedGromit.has(row.id)).forEach(item=>{const direct=!!item.recipient_id;const character=item.sender_type==="character";const mine=!character&&item.sender_id===state.user?.id;const characterName=character?(item.sender_name==="Alfred"?"Wallace":item.sender_name):"";const row=document.createElement("article");row.className="lounge-message-row"+(mine?" mine":"")+(direct?" lounge-direct-message":"")+(character?" lounge-character-message lounge-"+(characterName||"character").toLowerCase():"");const avatar=character?document.createElement("img"):document.createElement("span");avatar.className="lounge-message-avatar"+(character?" lounge-avatar-image":"");if(character){avatar.src=characterName==="Gromit"?"./images/gromit-avatar.png":"./images/wallace-avatar.png";avatar.alt=characterName;}else avatar.textContent=(names[item.sender_id]||"?").slice(0,1).toUpperCase();const bubble=document.createElement("div");bubble.className="lounge-message-bubble";const meta=document.createElement("div");meta.className="lounge-message-meta";const who=document.createElement("strong");who.textContent=direct?(mine?`You → ${names[item.recipient_id]||"household member"}`:`${names[item.sender_id]||"Household member"} → You`):(mine?"You":(character?characterName:(names[item.sender_id]||"Household member")));const time=document.createElement("time");time.dateTime=item.created_at;time.textContent=new Date(item.created_at).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});meta.append(who,time);const body=document.createElement("p");body.textContent=item.message;bubble.append(meta,body);row.append(avatar,bubble);host.append(row);});
  
  // Character-specific typing rows sit inside the conversation, beside the correct avatar.
- const activeTyping=new Map([...state.loungeAICharactersTyping,...state.loungeRemoteAICharactersTyping]);
+ const activeTyping=state.loungeRemoteAICharactersTyping;
  for(const [character,info] of activeTyping){
   if(!info||Date.now()-info.at>18000)continue;
   const row=document.createElement("article");row.className="lounge-message-row lounge-character-message lounge-"+character.toLowerCase()+" lounge-typing-row";
@@ -1250,59 +1425,61 @@ function renderLoungeMessages(keepPosition=false){
   const meta=document.createElement("div");meta.className="lounge-message-meta";const who=document.createElement("strong");who.textContent=character;const status=document.createElement("time");status.textContent="typing";meta.append(who,status);
   const dots=document.createElement("div");dots.className="lounge-typing-dots";dots.setAttribute("aria-label",character+" is typing");dots.innerHTML="<i></i><i></i><i></i>";bubble.append(meta,dots);row.append(avatar,bubble);host.append(row);
  }
- const count=$("#loungeMessageCount");if(count)count.textContent=`${state.loungeMessages.length} message${state.loungeMessages.length===1?"":"s"}`;if(!keepPosition)host.scrollTop=host.scrollHeight;
+ const count=$("#loungeMessageCount");if(count)count.textContent=`${state.loungeMessages.length} message${state.loungeMessages.length===1?"":"s"}`;host.scrollTop=!keepPosition&&atEnd?host.scrollHeight:top;
 }
 async function sendLoungeMessage(e){
- e.preventDefault();const input=$("#loungeMessageInput"),message=input.value.trim();if(!message||!state.householdId||!state.user)return;
- const button=$("#loungeSendButton");button.disabled=true;
+ e.preventDefault();const input=$("#loungeMessageInput"),message=input.value.trim(),button=$("#loungeSendButton");
+ if(button.disabled||!message||!state.householdId||!state.user)return;
+ const household=state.householdId,user=state.user.id;button.disabled=true;
  try{
-  const mention=message.match(/^@([\w-]+)\s+([\s\S]+)$/);
+  const mention=message.match(/^@(?!gromit\b|wallace\b)([\w-]+)\s+([\s\S]+)$/i);
   if(mention){
    const requested=mention[1].toLowerCase();
    const recipient=(state.members||[]).find(m=>m.user_id!==state.user.id&&(m.display_name||"").toLowerCase()===requested);
-   if(!recipient){toast("I couldn't find that household member. Choose their name from the @ suggestions.");return;}
+   if(!recipient){toast("Choose a household member for a private message, or type Gromit’s name without @.");return;}
    const {data,error}=await db.from("household_lounge_direct_messages").insert({household_id:state.householdId,sender_id:state.user.id,recipient_id:recipient.user_id,message:mention[2].trim().slice(0,1200)}).select("id,household_id,sender_id,recipient_id,message,created_at").single();
    if(error)throw error;
-   state.loungeDirectMessages.push(data);renderLoungeMessages();input.value="";
+   if(household!==state.householdId||user!==state.user?.id)return;
+   state.loungeDirectMessages=mergeMessages(state.loungeDirectMessages,[data]);renderLoungeMessages();if(input.value.trim()===message)input.value="";
    toast(`Sent directly to ${recipient.display_name}. Wallace will stay out of it.`);
    return;
   }
-  const {data,error}=await db.from("household_lounge_messages").insert({household_id:state.householdId,sender_id:state.user.id,message:message.slice(0,1200)}).select("id,household_id,sender_id,sender_type,sender_name,message,created_at").single();
+  const {data,error}=await db.from("household_lounge_messages").insert({household_id:state.householdId,sender_id:state.user.id,message:message.replace(/^@(?=gromit\b|wallace\b)/i,"").slice(0,1200)}).select("id,household_id,sender_id,sender_type,sender_name,message,created_at").single();
   if(error)throw error;
-  input.value="";const displayName=state.member?.display_name||state.user?.user_metadata?.name||"Household member";broadcastLoungeTyping(displayName,false);
-  if(data&&!state.loungeMessages.some(x=>x.id===data.id)){state.loungeMessages.push(data);renderLoungeMessages();}
-  const simple=message.toLowerCase().trim().replace(/[!.?]+$/,"");
-  const localReplies={
-   "hi":["Oh, hello! Just having a little fiddle with something in the workshop.","Alright! Kettle's nearly on. Well, it would be if I'd remembered to fill it."],
-   "hey":["Ey up! What's happening? I've just put the kettle on.","Oh, hello! You caught me halfway through a biscuit-related experiment."],
-   "hello":["Alright! Good to see you. Mind the bits on the floor, I'm fixing a toaster.","Hello there! Fancy a cuppa?"],
-   "thanks":["No worries! Happy to help.","You're welcome! Now, where did I put that screwdriver?"],
-   "thank you":["No worries at all!","Any time. That's what I'm here for!"],
-   "haha":["Heh! Gromit's not impressed. Can't think why.","Glad you liked that. Nearly made me spill me tea!"],
-   "lol":["Heh! Gromit's giving me that look again.","Glad that raised a smile!"]
-  };
-  const canned=localReplies[simple];
-  if(canned){
-   // Give quick replies the same character typing animation as AI-generated replies.
-   state.loungeAICharactersTyping.set("Wallace",{at:Date.now()});
-   broadcastLoungeAICharacterTyping("Wallace",true);
-   renderLoungeMessages();
-   await new Promise(resolve=>setTimeout(resolve,850));
-   try{
-    const {error:localError}=await db.rpc("post_lounge_canned_reply",{p_household_id:state.householdId,p_reply_type:simple});
-    if(localError){console.warn("Local Lounge reply unavailable:",localError);toast("Couldn't send Wallace's quick reply. Please try again.");}
-   }finally{
-    state.loungeAICharactersTyping.delete("Wallace");
-    broadcastLoungeAICharacterTyping("Wallace",false);
-    renderLoungeMessages();
-   }
-  }else{
-   const {error:aiError}=await db.functions.invoke("lounge-ai",{body:{household_id:state.householdId,message_id:data?.id}});
-   if(aiError){console.warn("Lounge AI reply unavailable:",aiError);toast(aiError.message?.includes("not found")||aiError.message?.includes("404")?"Wallace needs his server function installed.":"Wallace is temporarily unavailable. Your chat connection is still active.");}
-  }
- }catch(error){console.error(error);toast("Couldn't send that Lounge message: "+(error?.message||"Please try again."));}
- finally{button.disabled=false;renderLoungeTyping();renderLoungeMessages();}
+  if(household!==state.householdId||user!==state.user?.id)return;
+  if(input.value.trim()===message)input.value="";
+  broadcastLoungeTyping(state.member?.display_name||"Household member",false);
+  state.loungeMessages=mergeMessages(state.loungeMessages,[data]);renderLoungeMessages();
+  $("#loungeMessages").scrollTop=$("#loungeMessages").scrollHeight;
+  await requestLoungeReply(data.id,household,user);
+ }catch{toast("Couldn’t send that Lounge message. Try again.");}
+ finally{button.disabled=false;}
 }
+async function requestLoungeReply(id,household,user){
+ if(household!==state.householdId||user!==state.user?.id)return;
+ retryLoungeMessage=null;$("#retryLoungeReply").hidden=true;
+ for(let attempt=0;attempt<7;attempt++){
+  const {data,error}=await db.functions.invoke("lounge-ai",{body:{household_id:household,message_id:id}});
+  if(household!==state.householdId||user!==state.user?.id)return;
+  if(data?.skipped==="busy"||data?.skipped==="cooldown"){
+   if(attempt<6){await new Promise(resolve=>setTimeout(resolve,4000));
+    if(household!==state.householdId||user!==state.user?.id)return;
+    continue;
+   }
+   retryLoungeMessage={id,household,user};$("#retryLoungeReply").hidden=false;
+   toast("Your message is saved. You can request a reply again.");
+  }else if(error||data?.skipped==="failed"){
+   toast("The characters couldn’t reply. Your message is saved.");
+  }else if(data?.skipped==="daily_limit"){
+   toast("The household’s rolling 24-hour AI allowance has been reached.");
+  }
+  if(data?.replies_added||data?.skipped==="done"){
+   setTimeout(()=>{if(household===state.householdId&&user===state.user?.id)void loadLoungeMessages();},1500);
+  }
+  void refreshLoungeStatus();return;
+ }
+}
+
 function updateLoungeMentionSuggestions(){
  const input=$("#loungeMessageInput"),panel=$("#loungeMentionSuggestions");if(!input||!panel)return;
  const before=input.value.slice(0,input.selectionStart),match=before.match(/(?:^|\s)@([\w-]*)$/);
@@ -1324,23 +1501,35 @@ function broadcastLoungeTyping(name,typing=true){
  if(!state.loungeChannel)return;
  state.loungeChannel.send({type:"broadcast",event:"typing",payload:{name,typing,at:Date.now()}});
 }
-function broadcastLoungeAICharacterTyping(character,typing=true){
- if(!state.loungeChannel)return;
- state.loungeChannel.send({type:"broadcast",event:"ai-character-typing",payload:{character,typing,at:Date.now()}});
-}
 function setLoungeStatus(label,mode="connected"){const el=$("#loungeStatus");if(!el)return;el.textContent=label;el.classList.remove("status-connected","status-disconnected","status-connecting");el.classList.add(mode==="connected"?"status-connected":mode==="disconnected"?"status-disconnected":"status-connecting");}
 function subscribeLounge(){
  if(!state.householdId||state.loungeChannel)return;
+ const household=state.householdId,user=state.user.id;
+ const current=()=>household===state.householdId&&user===state.user?.id;
  setLoungeStatus("Connecting…","connecting");
- state.loungeChannel=db.channel("lounge-"+state.householdId)
- .on("postgres_changes",{event:"INSERT",schema:"public",table:"household_lounge_messages",filter:`household_id=eq.${state.householdId}`},payload=>{if(payload.new&&!state.loungeMessages.some(x=>x.id===payload.new.id)){state.loungeMessages.push(payload.new);if(payload.new.sender_type==="character"){state.loungeAICharactersTyping.delete(payload.new.sender_name);state.loungeRemoteAICharactersTyping.delete(payload.new.sender_name);}renderLoungeMessages();}})
+ state.loungeChannel=db.channel("lounge-"+household)
+ .on("postgres_changes",{event:"INSERT",schema:"public",table:"household_lounge_messages",filter:"household_id=eq."+household},({new:row})=>{
+  if(!current()||!row?.id||state.loungeMessages.some(item=>item.id===row.id))return;
+  state.loungeMessages=mergeMessages(state.loungeMessages,[row]);
+  if(row.sender_type==="character"){
+   state.loungeRemoteAICharactersTyping.delete(row.sender_name);
+   if(row.sender_name==="Gromit"){
+    delayedGromit.add(row.id);state.loungeRemoteAICharactersTyping.set("Gromit",{at:Date.now()});
+    setTimeout(()=>{if(!current()||!delayedGromit.delete(row.id))return;
+     state.loungeRemoteAICharactersTyping.delete("Gromit");renderLoungeMessages();},850);
+   }
+   void refreshLoungeStatus();
+  }
+  renderLoungeMessages();
+ })
+
  .on("postgres_changes",{event:"INSERT",schema:"public",table:"household_lounge_direct_messages",filter:`household_id=eq.${state.householdId}`},payload=>{
-   const m=payload.new;if(!m||state.loungeDirectMessages.some(x=>x.id===m.id))return;
+   const m=payload.new;if(!current()||!m||state.loungeDirectMessages.some(x=>x.id===m.id))return;
    if(m.sender_id===state.user.id||m.recipient_id===state.user.id){state.loungeDirectMessages.push(m);renderLoungeMessages();}
    if(m.recipient_id===state.user.id){const sender=(state.members||[]).find(x=>x.user_id===m.sender_id)?.display_name||"Your household";appNotice("Message from "+sender,m.message);}
  })
  .on("broadcast",{event:"typing"},({payload})=>{
-   if(!payload||!payload.name)return;
+   if(!current()||typeof payload?.name!=="string"||payload.name.length>60)return;
    if(payload.typing)loungeRemoteTyping.set(payload.name,{name:payload.name,at:Date.now()});
    else loungeRemoteTyping.delete(payload.name);
    renderLoungeTyping();
@@ -1348,17 +1537,39 @@ function subscribeLounge(){
    loungeTypingClearTimer=setTimeout(()=>{for(const [k,v] of loungeRemoteTyping){if(Date.now()-v.at>4500)loungeRemoteTyping.delete(k);}renderLoungeTyping();},4600);
  })
  .on("broadcast",{event:"ai-character-typing"},({payload})=>{
-   const incomingCharacter=payload?.character;if(!["Wallace","Gromit"].includes(incomingCharacter))return;
+   const incomingCharacter=payload?.character;if(!current()||!["Wallace","Gromit"].includes(incomingCharacter))return;
    const character=incomingCharacter;
    if(payload.typing)state.loungeRemoteAICharactersTyping.set(character,{at:Date.now()});
    else state.loungeRemoteAICharactersTyping.delete(character);
+   clearTimeout(aiTypingExpiry);aiTypingExpiry=setTimeout(()=>{if(!current())return;state.loungeRemoteAICharactersTyping.clear();renderLoungeMessages();},5000);
    renderLoungeMessages();
- }).subscribe((status)=>{if(status==="SUBSCRIBED")setLoungeStatus("Connected","connected");else if(["CHANNEL_ERROR","TIMED_OUT","CLOSED"].includes(status))setLoungeStatus("Not connected","disconnected");else if(status==="SUBSCRIBING")setLoungeStatus("Connecting…","connecting");});
+ }).on("broadcast",{event:"history-cleared"},()=>{
+  if(!current())return;
+  ++loungeHistoryGeneration;state.loungeLoadingOlder=false;state.loungeMessages=[];state.loungeDirectMessages=[];state.loungeHasOlder=false;updateLoungeHistoryButton();renderLoungeMessages();
+  void loadLoungeMessages();
+ }).subscribe(status=>{
+  if(!current())return;
+  if(status==="SUBSCRIBED"){setLoungeStatus("Connected","connected");void loadLoungeMessages();}
+  else if(["CHANNEL_ERROR","TIMED_OUT","CLOSED"].includes(status))setLoungeStatus("Not connected","disconnected");
+ });
 }
-function openLounge(){loadLoungeMessages();subscribeLounge();}
+function openLounge(){void loadLoungeMessages();subscribeLounge();void refreshLoungeStatus();}
 
 function wire(){
  $("#loungeMessageForm").onsubmit=sendLoungeMessage;
+ $("#retryLoungeReply").onclick=async()=>{
+  const pending=retryLoungeMessage,button=$("#loungeSendButton");if(!pending||button.disabled)return;
+  button.disabled=true;try{await requestLoungeReply(pending.id,pending.household,pending.user);}finally{button.disabled=false;}
+ };
+ $("#readDeviceStatus").onclick=async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;try{await refreshLoungeStatus("device_status");}finally{button.disabled=false;}
+ };
+ $("#disableDeviceStatus").onclick=()=>{
+  ++deviceGeneration;deviceDisabled=true;clearTimeout(deviceExpiry);$("#deviceStatus").textContent="Readings disabled here";
+  $("#enableDeviceStatus").hidden=false;
+  $("#disableDeviceStatus").hidden=true;$("#readDeviceStatus").hidden=true;
+ };
  $("#loadOlderLoungeMessages").onclick=loadOlderLoungeMessages;
  $("#loungeMessageInput").addEventListener("input",()=>{
    updateLoungeMentionSuggestions();
@@ -1388,17 +1599,29 @@ function wire(){
   try{
    const [a,d]=await Promise.all([db.from("household_lounge_messages").delete().eq("household_id",state.householdId),db.from("household_lounge_direct_messages").delete().eq("household_id",state.householdId)]);
    if(a.error||d.error)throw (a.error||d.error);
-   state.loungeMessages=[];state.loungeDirectMessages=[];state.loungeAICharactersTyping.clear();state.loungeRemoteAICharactersTyping.clear();
+   ++loungeReadVersion;++loungeHistoryGeneration;state.loungeLoadingOlder=false;
+   state.loungeMessages=[];state.loungeDirectMessages=[];state.loungeHasOlder=false;state.loungeRemoteAICharactersTyping.clear();delayedGromit.clear();
+   updateLoungeHistoryButton();void state.loungeChannel?.send({type:"broadcast",event:"history-cleared",payload:{}});
    renderLoungeMessages();$("#clearLoungeConfirmDialog").close();$("#settingsDialog").close();toast("The shared Lounge conversation has been cleared.");
   }catch(error){toast("Couldn't clear the Lounge: "+(error?.message||"Please try again."));}
   finally{b.disabled=false;b.textContent="Clear chat";}
  };
  $("#themeButton").onclick=()=>{state.theme=state.theme==="dark"?"light":"dark";localStorage.setItem("lb-theme",state.theme);theme();};$("#themeSelect").onchange=e=>{state.theme=e.target.value;localStorage.setItem("lb-theme",state.theme);theme();};
- $("#menuPrev").onclick=()=>{const d=new Date(`${state.menuStart}T12:00:00`);d.setDate(d.getDate()-14);state.menuStart=localISO(d);loadMenu();};
- $("#menuNext").onclick=()=>{const d=new Date(`${state.menuStart}T12:00:00`);d.setDate(d.getDate()+14);state.menuStart=localISO(d);loadMenu();};
- $("#menuToday").onclick=()=>{state.menuStart=localISO(mondayOf(new Date()));loadMenu();};$("#menuCopyDay").onclick=openCopyDayDialog;$("#closeCopyMeal").onclick=()=>$("#copyMealDialog").close();$("#cancelCopyMeal").onclick=()=>$("#copyMealDialog").close();$("#copyMealForm").onsubmit=copySingleMealSubmit;$("#swapNowButton").onclick=()=>finishSwapChoice("swap");$("#cancelSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#closeSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#swapChoiceDialog").addEventListener("cancel",()=>finishSwapChoice("cancel"));$("#swapNowButton").onclick=()=>finishSwapChoice("swap");$("#cancelSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#closeSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#swapChoiceDialog").addEventListener("cancel",()=>finishSwapChoice("cancel"));$("#closeCopyDay").onclick=()=>$("#copyDayDialog").close();$("#cancelCopyDay").onclick=()=>$("#copyDayDialog").close();$("#copyDayForm").onsubmit=copyWholeDay;$("#menuJumpDate").onchange=()=>{const value=$("#menuJumpDate").value;if(!value)return;state.menuStart=localISO(mondayOf(new Date(value+"T12:00:00")));loadMenu();};
- $("#closeMealRecipe").onclick=()=>$("#mealRecipeDialog").close();$("#menuFavourites").onclick=showFavourites;$("#openMealFinder").onclick=openMealFinder;$("#closeMealFinder").onclick=()=>$("#mealFinderDialog").close();$("#findMealsButton").onclick=findMealsFromIngredients;$("#manageFavouriteCategories").onclick=manageFavouriteCategories;$("#addCategorySubmit").onclick=saveManagedCategory;$("#closeManageCategories").onclick=()=>$("#manageCategoriesDialog").close();$("#favouriteSearch").addEventListener("input",renderFavouritesList);$("#favouriteCategoryFilter").addEventListener("change",renderFavouritesList);$("#closeMealSource").onclick=()=>$("#mealSourceDialog").close();$("#cancelMealSource").onclick=()=>$("#mealSourceDialog").close();$("#closeDayFavourites").onclick=()=>$("#dayFavouritesDialog").close();$("#closeFavouritePreview").onclick=()=>$("#favouritePreviewDialog").close();$("#backToDayFavourites").onclick=()=>{$("#favouritePreviewDialog").close();showFavouritePicker(state.pendingMealDate,state.pendingMealType);};$("#addPreviewedFavourite").onclick=addPreviewedFavourite;
+ $("#menuPrev").onclick=()=>{const d=new Date(`${state.menuStart}T12:00:00`);d.setDate(d.getDate()-state.menuWeekCount*7);state.menuStart=localISO(d);loadMenu();};
+ $("#menuNext").onclick=()=>{const d=new Date(`${state.menuStart}T12:00:00`);d.setDate(d.getDate()+state.menuWeekCount*7);state.menuStart=localISO(d);loadMenu();};
+ $("#menuToday").onclick=()=>{state.menuStart=localISO(mondayOf(civilToday()));loadMenu();};$("#menuCopyDay").onclick=openCopyDayDialog;$("#closeCopyMeal").onclick=()=>$("#copyMealDialog").close();$("#cancelCopyMeal").onclick=()=>$("#copyMealDialog").close();$("#copyMealForm").onsubmit=copySingleMealSubmit;$("#swapNowButton").onclick=()=>finishSwapChoice("swap");$("#cancelSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#closeSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#swapChoiceDialog").addEventListener("cancel",()=>finishSwapChoice("cancel"));$("#swapNowButton").onclick=()=>finishSwapChoice("swap");$("#cancelSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#closeSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#swapChoiceDialog").addEventListener("cancel",()=>finishSwapChoice("cancel"));$("#closeCopyDay").onclick=()=>$("#copyDayDialog").close();$("#cancelCopyDay").onclick=()=>$("#copyDayDialog").close();$("#copyDayForm").onsubmit=copyWholeDay;$("#menuJumpDate").onchange=()=>{const value=$("#menuJumpDate").value;if(!value)return;state.menuStart=localISO(mondayOf(new Date(value+"T12:00:00")));loadMenu();};
+ $("#closeMealRecipe").onclick=()=>$("#mealRecipeDialog").close();$("#menuFavourites").onclick=showFavourites;$("#openMealFinder").onclick=openMealFinder;$("#closeMealFinder").onclick=()=>$("#mealFinderDialog").close();$("#mealFinderDialog").addEventListener("close",()=>{++mealFinderRequest;mealFinderController?.abort();});$("#findMealsButton").onclick=findMealsFromIngredients;$("#manageFavouriteCategories").onclick=manageFavouriteCategories;$("#addCategorySubmit").onclick=saveManagedCategory;$("#closeManageCategories").onclick=()=>$("#manageCategoriesDialog").close();$("#favouriteSearch").addEventListener("input",renderFavouritesList);$("#favouriteCategoryFilter").addEventListener("change",renderFavouritesList);$("#closeMealSource").onclick=()=>$("#mealSourceDialog").close();$("#cancelMealSource").onclick=()=>$("#mealSourceDialog").close();$("#closeDayFavourites").onclick=()=>$("#dayFavouritesDialog").close();$("#closeFavouritePreview").onclick=()=>$("#favouritePreviewDialog").close();$("#backToDayFavourites").onclick=()=>{$("#favouritePreviewDialog").close();showFavouritePicker(state.pendingMealDate,state.pendingMealType);};$("#addPreviewedFavourite").onclick=addPreviewedFavourite;
+ $("#enableDeviceStatus").onclick=()=>{
+  ++deviceGeneration;deviceDisabled=false;$("#enableDeviceStatus").hidden=true;void refreshLoungeStatus();
+ };
+ $("#menuWeekCount").onclick=event=>{
+  state.menuWeekCount=state.menuWeekCount===2?1:2;
+  event.currentTarget.setAttribute("aria-pressed",String(state.menuWeekCount===2));renderMenu();
+ };
  $("#mealForm").onsubmit=saveMeal;
+ $("#openRecipeImport").onclick=()=>{msg("#recipeImportError","");$("#recipeImportDialog").showModal();};
+ $("#closeRecipeImport").onclick=()=>$("#recipeImportDialog").close();
+ $("#recipeImportForm").onsubmit=previewImportedRecipe;
  $("#openMealIconPicker").onclick=openMealIconPicker;
  $("#closeMealIconPicker").onclick=()=>$("#mealIconPickerDialog").close();
  $("#cancelMealIconPicker").onclick=()=>$("#mealIconPickerDialog").close();
@@ -1451,13 +1674,19 @@ function wire(){
   if(tab==="lounge")openLounge();
   if(tab==="history")refreshActivity();
   if(tab==="dashboard"){renderDashboard();if(state.menuEntries.length===0)loadMenu();loadCalendarShifts();renderWeather();}
-  if(tab==="menu"){if(!state.menuStart)state.menuStart=localISO(mondayOf(new Date()));loadMenu();loadMenuFavourites();}
+  if(tab==="menu"){if(!state.menuStart)state.menuStart=localISO(mondayOf(civilToday()));loadMenu();loadMenuFavourites();}
  });
 }
-async function init(){state.menuStart=localISO(mondayOf(new Date()));theme();wire();handleCalendarReturn();setInterval(()=>{if(state.items.length)renderItems();updateDashboardDateTime();},60*1000);setInterval(()=>{if(document.visibilityState==="visible"&&state.user){refreshCurrentList();refreshActivity();refreshListStatus();if(!$("#menuPanel").classList.contains("hidden"))loadMenu();}},15000);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshActivity();});const {data:{session}}=await db.auth.getSession();if(session?.user){state.user=session.user;try{await enter();}catch(e){loggedOut();msg("#authMessage",e.message,true);}}else loggedOut();db.auth.onAuthStateChange(async(_,session)=>{if(session?.user&&!state.user){state.user=session.user;try{await enter();}catch(e){msg("#authMessage",e.message,true);}}});if("serviceWorker"in navigator&&location.protocol.startsWith("http")){
+function refreshAfterReconnect(){
+ if(!state.householdId||!navigator.onLine)return;
+ void refreshCurrentList();void refreshListStatus();
+ if(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden"))void loadMenu();
+ if(!$("#loungePanel").classList.contains("hidden"))openLounge();
+}
+async function init(){state.menuStart=localISO(mondayOf(civilToday()));theme();wire();handleCalendarReturn();setInterval(()=>{if(state.items.length)renderItems();updateDashboardDateTime();},60*1000);setInterval(()=>{if(document.visibilityState==="visible"&&state.user&&!state.homeConnected&&navigator.onLine)refreshAfterReconnect();},30000);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshAfterReconnect();});window.addEventListener("online",refreshAfterReconnect);window.addEventListener("offline",()=>{$("#syncLabel").textContent="Offline";state.homeConnected=false;});const {data:{session}}=await db.auth.getSession();if(session?.user){state.user=session.user;try{await enter();}catch(e){loggedOut();msg("#authMessage",e.message,true);}}else loggedOut();db.auth.onAuthStateChange(async(_,session)=>{if(session?.user&&!state.user){state.user=session.user;try{await enter();}catch(e){msg("#authMessage",e.message,true);}}});if("serviceWorker"in navigator&&location.protocol.startsWith("http")){
   let refreshing=false;
   navigator.serviceWorker.addEventListener("controllerchange",()=>{if(!refreshing){refreshing=true;location.reload();}});
-  navigator.serviceWorker.register("./sw.js?v=1.9.1",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("./sw.js?v=2.0.0",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();
