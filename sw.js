@@ -1,5 +1,5 @@
-const CACHE = "luke-beth-shopping-v2.0.0";
-const VERSION = "2.0.0";
+const CACHE = "luke-beth-shopping-v2.0.1";
+const VERSION = "2.0.1";
 const CORE = [
  "./", "./index.html", "./styles.css?v=" + VERSION, "./app.js?v=" + VERSION,
  "./shopping-core.js?v=" + VERSION, "./vendor/supabase-2.119.2.js", "./manifest.webmanifest?v=" + VERSION,

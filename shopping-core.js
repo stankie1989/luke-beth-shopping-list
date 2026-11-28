@@ -107,7 +107,10 @@
    }
   };
   flatten(recipe?.recipeInstructions);
-  return {name,ingredients,servings,url,source:sourceName(url),instructions:steps.join("\n").slice(0,10000)};
+  const photo=[recipe?.image].flat().map(value=>typeof value==="string"?value:value?.url||value?.contentUrl).find(Boolean);
+  let image=null;
+  if(photo)try{const candidate=new URL(photo,url);if(candidate.protocol==="https:"&&!candidate.username&&!candidate.password)image=candidate.href;}catch{}
+  return {name,ingredients,servings,url,image,source:sourceName(url),instructions:steps.join("\n").slice(0,10000),steps};
  }
  function orderMessages(a,b){
   const left=String(a.created_at),right=String(b.created_at);

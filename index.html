@@ -7,12 +7,12 @@
   <meta name="apple-mobile-web-app-title" content="Luke & Beth">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#090d20">
-  <meta name="application-version" content="2.0.0">
+  <meta name="application-version" content="2.0.1">
   <meta name="description" content="Luke and Beth's shared shopping list">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.0.0">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.0.1">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-  <link rel="stylesheet" href="./styles.css?v=2.0.0">
+  <link rel="stylesheet" href="./styles.css?v=2.0.1">
   <title>Luke & Beth — Shopping List</title>
 </head>
 <body>
@@ -169,8 +169,7 @@
           <strong id="adventureTitle"></strong><p id="adventureChapter">Today’s adventure will appear when the Lounge connects.</p><p id="adventureEarlier" hidden></p>
         </details>
         <details class="release-detail"><summary>Household devices</summary>
-          <p id="deviceStatus" role="status">Disconnected</p>
-          <p>Read one configured SmartThings switch on request. Device status stays out of Lounge replies.</p><p>Tapo and doorbell activity are unavailable.</p>
+          <p id="deviceStatus" role="status">SmartThings disconnected.</p>
           <button type="button" id="readDeviceStatus" class="secondary-button compact" hidden>Read switch status</button>
           <button type="button" id="disableDeviceStatus" class="secondary-button compact" hidden>Disable readings here</button>
           <button type="button" id="enableDeviceStatus" class="secondary-button compact" hidden>Enable readings here</button>
@@ -181,7 +180,7 @@
         <div id="loungeMessages" class="lounge-messages" aria-live="polite"><div class="lounge-empty"><span>💬</span><strong>It's lovely and quiet in here.</strong><p>Send the first message to get the conversation started.</p></div></div>
         <div id="loungeMentionSuggestions" class="lounge-mention-suggestions" hidden></div><form id="loungeMessageForm" class="lounge-compose"><input id="loungeMessageInput" maxlength="1200" autocomplete="off" placeholder="Ask Wallace anything…" aria-label="Write a Lounge message" required><button type="submit" id="loungeSendButton" aria-label="Send message">➤</button></form>
         <div class="lounge-reply-status"><small id="loungeUsage" aria-live="polite"></small>
-          <button type="button" class="text-button" id="retryLoungeReply" hidden>Request reply again</button></div>
+          <small id="loungeReplyProgress" role="status"></small></div>
 
         <p id="loungeStatus" class="lounge-status" role="status">Messages are shared with your household.</p>
       </section>
@@ -202,9 +201,13 @@
         <div class="section-heading menu-title-row"><div><span class="section-icon">📅</span><h2>Our Menu</h2></div><button id="menuToday" class="secondary-button compact" type="button">Today</button></div>
         <p class="more-description">Plan two weeks of dinners together. Add breakfast or lunch whenever you need them.</p>
         <div class="menu-range-row"><button id="menuPrev" class="icon-button" type="button" aria-label="Previous menu period">‹</button><strong id="menuRange">Loading dates…</strong><button id="menuNext" class="icon-button" type="button" aria-label="Next menu period">›</button></div><div class="menu-calendar-tools"><label for="menuJumpDate">Jump to date</label><input id="menuJumpDate" type="date"><button id="menuCopyDay" class="secondary-button compact" type="button">Copy a day</button></div>
+        <div class="menu-week-switch" role="group" aria-label="How many weeks to show">
+          <button id="menuSingleWeek" type="button" aria-pressed="true">1 week</button>
+          <button id="menuWeekCount" type="button" aria-pressed="false">2 weeks</button>
+        </div>
         <div id="menuWeeks" class="menu-weeks"></div>
         <section id="missedMeals" class="missed-meals-panel" aria-live="polite"></section>
-        <div class="menu-actions"><button id="menuFavourites" class="secondary-button" type="button">★ Favourite meals</button><button id="openMealFinder" class="primary-button" type="button">🍳 What can I cook?</button><button id="openRecipeImport" class="secondary-button" type="button">Import a recipe</button><button id="menuWeekCount" class="secondary-button" type="button" aria-pressed="false">Show two weeks</button></div>
+        <div class="menu-actions"><button id="menuFavourites" class="secondary-button" type="button">★ Favourite meals</button><button id="openMealFinder" class="primary-button" type="button">🍳 What can I cook?</button><button id="openRecipeImport" class="secondary-button" type="button">Import a recipe</button></div>
       </section>
 
       <section id="morePanel" class="more-panel panel hidden">
@@ -217,7 +220,7 @@
         <section class="more-section"><h3>Beth's pickup colours</h3><p class="more-description">Choose when the finish-time badges change from green to amber and from amber to red.</p><div class="pickup-colour-settings"><label for="pickupGreenUntil">Green until</label><input id="pickupGreenUntil" type="time" value="16:00"><label for="pickupAmberUntil">Amber until</label><input id="pickupAmberUntil" type="time" value="18:00"></div><p class="more-description">Finishes before the first time are green. Finishes up to and including the second time are amber. Later finishes are red.</p><p id="pickupColourStatus" class="more-description" role="status">Default times: 16:00 and 18:00.</p><button id="resetPickupColours" class="secondary-button compact" type="button">Reset default times</button></section>
         <section class="more-section"><h3>Personal settings</h3><p class="more-description">Your theme preference only affects this device.</p><label for="moreThemeSelect">My theme</label>
           <select id="moreThemeSelect"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow device</option></select><button id="moreSignOut" class="text-button" type="button">Sign out</button></section>
-        <p class="app-version">Luke & Beth's Shopping List · Version 2.0.0</p>
+        <p class="app-version">Luke & Beth's Shopping List · Version 2.0.1</p>
       </section>
 
       <section id="listStatusCard" class="list-status-card status-neutral" aria-live="polite">
@@ -400,14 +403,16 @@
 </dialog>
 <dialog id="recipeImportDialog" class="app-dialog" aria-labelledby="recipeImportTitle">
   <div class="dialog-heading"><h2 id="recipeImportTitle">Import a recipe</h2><button type="button" id="closeRecipeImport" class="dialog-close" aria-label="Close">×</button></div>
-  <p class="more-description">Open the original recipe, then paste the ingredient lines or publicly accessible Recipe JSON-LD.</p>
+  <p class="more-description">Paste a Good Food or Slimming World recipe link to import it.</p>
   <form id="recipeImportForm" class="stack-form">
     <label>Original recipe link <input name="source" type="url" required maxlength="2000"></label>
+    <details id="recipeManual"><summary>Enter recipe details manually</summary>
     <label>Recipe name <input name="title" maxlength="90"></label>
     <label>Original servings <input name="servings" type="number" min="1" max="99" step="1" inputmode="numeric"></label>
-    <label>Ingredients or recipe data <textarea name="recipeData" rows="6" maxlength="50000" required></textarea></label>
+    <label>Ingredients or recipe data <textarea name="recipeData" rows="6" maxlength="50000"></textarea></label>
+    </details>
     <p id="recipeImportError" class="more-description" role="alert"></p>
-    <div class="dialog-actions"><button type="submit" class="primary-button">Preview recipe</button></div>
+    <div class="dialog-actions"><button type="submit" class="primary-button" id="fetchRecipeButton">Preview recipe</button></div>
   </form>
 </dialog>
 
@@ -458,7 +463,7 @@
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="./vendor/supabase-2.119.2.js"></script>
-  <script src="./shopping-core.js?v=2.0.0"></script>
-  <script src="./app.js?v=2.0.0"></script>
+  <script src="./shopping-core.js?v=2.0.1"></script>
+  <script src="./app.js?v=2.0.1"></script>
 </body>
 </html>
