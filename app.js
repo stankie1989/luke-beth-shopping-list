@@ -551,18 +551,16 @@ function openMealDialog(date,type,entry){
  $("#mealIngredients").value=(entry?.ingredients||[]).map(x=>`${x.name}${x.quantity&&x.quantity!=="1"?" x "+x.quantity:""}`).join("\n");
  $("#mealSaveFavourite").checked=false;$("#mealDialog").dataset.date=date;
  updateSelectedMealArt();
- $("#mealForm .meal-delete")?.remove();
- if(entry){
-  const del=document.createElement("button");del.type="button";del.className="text-button meal-delete";del.textContent="Delete meal";
-  del.onclick=()=>{mealToDelete=entry;$("#deleteMealSummary").textContent="Remove "+entry.name+" from "+plannerSlots[entry.meal_type].toLowerCase()+" on "+formatDMY(entry.entry_date)+"?";$("#deleteMealDialog").showModal();};
-  $("#mealForm").append(del);
- }
+ const view=$("#viewMealRecipe"),remove=$("#requestDeleteMeal"),details=state.mealRecipeDetails;
+ $("#mealEditorTools").hidden=!entry;
+ view.hidden=!details;
+ view.onclick=details?()=>showMealRecipe({...entry,...details},details.source):null;
+ remove.onclick=entry?()=>{
+  mealToDelete=entry;
+  $("#deleteMealSummary").textContent="Remove "+entry.name+" from "+plannerSlots[entry.meal_type].toLowerCase()+" on "+formatDMY(entry.entry_date)+"?";
+  $("#deleteMealDialog").showModal();
+ }:null;
 
- $("#mealForm .meal-view-source")?.remove();
- if(state.mealRecipeDetails){
-  const details=state.mealRecipeDetails,view=document.createElement("button");view.type="button";view.className="text-button meal-view-source";
-  view.textContent="View recipe";view.onclick=()=>showMealRecipe({...entry,...details},details.source);$("#mealForm").append(view);
- }
  $("#mealDialog").showModal();
 }
 let mealToDelete=null;
@@ -1810,7 +1808,7 @@ function refreshAfterReconnect(){
 async function init(){state.menuStart=localISO(mondayOf(civilToday()));theme();wire();handleCalendarReturn();setInterval(()=>{if(state.items.length)renderItems();updateDashboardDateTime();},60*1000);setInterval(()=>{if(document.visibilityState==="visible"&&state.user&&!state.homeConnected&&navigator.onLine)refreshAfterReconnect();},30000);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshAfterReconnect();});window.addEventListener("online",refreshAfterReconnect);window.addEventListener("offline",()=>{$("#syncLabel").textContent="Offline";state.homeConnected=false;if(loungeReplyQueue)renderLoungeReplyProgress(loungeReplyQueue);});const {data:{session}}=await db.auth.getSession();if(session?.user){state.user=session.user;try{await enter();}catch(e){loggedOut();msg("#authMessage",e.message,true);}}else loggedOut();db.auth.onAuthStateChange(async(_,session)=>{if(session?.user&&!state.user){state.user=session.user;try{await enter();}catch(e){msg("#authMessage",e.message,true);}}});if("serviceWorker"in navigator&&location.protocol.startsWith("http")){
   let refreshing=false;
   navigator.serviceWorker.addEventListener("controllerchange",()=>{if(!refreshing){refreshing=true;location.reload();}});
-  navigator.serviceWorker.register("./sw.js?v=2.0.2",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("./sw.js?v=2.0.3",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();
