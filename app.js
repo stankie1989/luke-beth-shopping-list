@@ -243,121 +243,166 @@ function suggestedMealKeys(value){
 function rememberMealIcon(key){state.recentMealIcons=[key,...state.recentMealIcons.filter(x=>x!==key)].slice(0,8);localStorage.setItem("lb-recent-meal-icons",JSON.stringify(state.recentMealIcons));}
 
 
-function promptTargetDate(message){
- const value=prompt(message+" Enter destination date (YYYY-MM-DD):");
- if(value===null)return null;
- if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||Number.isNaN(new Date(value+"T12:00:00").getTime())){toast("Please enter a valid date in YYYY-MM-DD format.");return null;}
- return value;
+const plannerSlots = {breakfast:"Breakfast",lunch:"Lunch",dinner:"Dinner"};
+let plannerPicker=null, plannerRead=0;
+
+function mealSnapshot(rows){
+ return rows.map(row=>String(row.id)).sort();
 }
-let pendingCopyMeal=null;
-function openCopyMealDialog(entry){
- pendingCopyMeal=entry;
- $("#copyMealDescription").textContent=`Choose where to copy "${entry.name}".`;
- $("#copyMealTarget").value="";
- $("#copyMealDialog").showModal();
+function openCopyDayDialog(){
+ const dates=[...new Set(state.menuEntries.map(entry=>entry.entry_date))].sort();
+ if(!dates.length)return toast("Plan a meal before copying a day.");
+ openDatePicker(ukToday(),null,"day",null,dates);
 }
-let swapChoiceResolver=null;
-function askSwapChoice(title,message){
- $("#swapChoiceTitle").textContent=title;
- $("#swapChoiceMessage").textContent=message;
- $("#swapChoiceDialog").showModal();
- return new Promise(resolve=>{swapChoiceResolver=resolve;});
+function openCopyMealDialog(entry,action="transfer"){
+ const next=civilToday();
+ if(ukToday()===entry.entry_date)next.setDate(next.getDate()+1);
+ openDatePicker(localISO(next),entry.meal_type,action,entry);
 }
-function finishSwapChoice(choice){
- if(!swapChoiceResolver)return;
- const resolve=swapChoiceResolver;swapChoiceResolver=null;
- $("#swapChoiceDialog").close();resolve(choice);
+async function showPlannerDay(date){
+ const start=mondayOf(new Date(date+"T12:00:00")),end=new Date(state.menuStart+"T12:00:00");
+ end.setDate(end.getDate()+state.menuWeekCount*7-1);
+ if(date<state.menuStart||date>localISO(end))state.menuStart=localISO(start);
+ await loadMenu();
 }
-async function copySingleMealSubmit(e){
- e.preventDefault();if(!pendingCopyMeal)return;
- const entry=pendingCopyMeal,target=$("#copyMealTarget").value;
- if(!target)return toast("Choose a destination date.");
- if(target===entry.entry_date)return toast("Choose a different date.");
- const collisions=state.menuEntries.filter(x=>x.entry_date===target&&x.meal_type===entry.meal_type);
- if(collisions.length>1)return toast("That destination already has multiple meals in the same slot. Remove the extras before swapping.");
- const collision=collisions[0];
- if(collision){
-  const choice=await askSwapChoice("Meal already planned",`"${collision.name}" is already planned in this slot. Swap it with "${entry.name}"?`);
-  if(choice!=="swap")return;
-   const tempDate="9999-12-31";
-   const {data:tempRows,error:tempCheck}=await db.from("menu_entries").select("id").eq("household_id",state.householdId).eq("entry_date",tempDate);
-   if(tempCheck)return toast("Couldn't prepare the swap: "+tempCheck.message);
-   const stagingDate=tempRows?.length?"9999-12-30":tempDate;
-   const {error:stageError}=await db.from("menu_entries").update({entry_date:stagingDate}).eq("id",entry.id);
-   if(stageError)return toast("Couldn't start the swap: "+stageError.message);
-   const {error:moveError}=await db.from("menu_entries").update({entry_date:entry.entry_date}).eq("id",collision.id);
-   if(moveError){await db.from("menu_entries").update({entry_date:entry.entry_date}).eq("id",entry.id);return toast("Couldn't move the existing meal. The original was restored where possible.");}
-   const {data,error:finishError}=await db.from("menu_entries").update({entry_date:target}).eq("id",entry.id).select("*").single();
-   if(finishError)return toast("The swap is partly complete. Please refresh and check both days.");
-   state.menuEntries=state.menuEntries.filter(x=>x.id!==collision.id&&x.id!==entry.id);
-   state.menuEntries.push({...collision,entry_date:entry.entry_date},data);
-   $("#copyMealDialog").close();pendingCopyMeal=null;
-   await refreshMenuAfterCopy(target);toast("Meals swapped.");
-   return;
+function openDatePicker(date,type,action,meal=null,dates=[]){
+ const value=date||ukToday(),day=new Date(value+"T12:00:00");
+ plannerPicker={value,month:new Date(day.getFullYear(),day.getMonth(),1),type:type||"dinner",action,meal,dates,
+  sourceDate:meal?.entry_date||dates[0],sourceRows:state.menuEntries.slice(),rows:[],loading:true,saving:false,error:"",household:state.householdId};
+ $("#datePickerTitle").textContent=action==="day"?"Copy or swap a day":action==="transfer"?"Move, copy or swap meal":action==="reschedule"?"Reschedule meal":"Add to meal plan";
+ const source=$("#plannerSource");
+ source.replaceChildren();
+ for(const date of dates){
+  const option=document.createElement("option");
+  const names=plannerPicker.sourceRows.filter(row=>row.entry_date===date).map(row=>row.name);
+  option.value=date;option.textContent=formatDMY(date)+" · "+names.join(", ");source.append(option);
  }
- const payload={household_id:state.householdId,entry_date:target,meal_type:entry.meal_type,name:entry.name,image_key:entry.image_key,ingredients:entry.ingredients||[],created_by:state.user.id};
- const {data,error}=await db.from("menu_entries").insert(payload).select("*").single();
- if(error)return toast("Couldn't copy meal: "+error.message);
- $("#copyMealDialog").close();pendingCopyMeal=null;state.menuEntries.push(data);
- await refreshMenuAfterCopy(target);toast("Meal copied to "+dateLabel(target)+".");
+ $("#plannerSourceLabel").hidden=action!=="day";
+ if(action==="day"&&plannerPicker.sourceDate===value){
+  plannerPicker.value=localISO(new Date(day.getFullYear(),day.getMonth(),day.getDate()+1,12));
+  const next=new Date(plannerPicker.value+"T12:00:00");
+  plannerPicker.month=new Date(next.getFullYear(),next.getMonth(),1);
+ }
+ $("#datePickerDialog").showModal();
+ void readPlannerMonth();
 }
-async function refreshMenuAfterCopy(target){
- const start=new Date(`${state.menuStart}T12:00:00`),end=new Date(start);end.setDate(end.getDate()+state.menuWeekCount*7-1);
- if(target<localISO(start)||target>localISO(end)){state.menuStart=localISO(mondayOf(new Date(target+"T12:00:00")));await loadMenu();}
- else renderMenu();
+async function readPlannerMonth(){
+ const picker=plannerPicker,sequence=++plannerRead;
+ const start=picker.month,end=new Date(start.getFullYear(),start.getMonth()+1,0);
+ picker.loading=true;picker.error="";picker.rows=[];renderDatePicker();
+ const {data,error}=await db.from("menu_entries").select("id,entry_date,meal_type,name")
+  .eq("household_id",picker.household).gte("entry_date",localISO(start)).lte("entry_date",localISO(end)).order("entry_date");
+ if(sequence!==plannerRead||plannerPicker!==picker||state.householdId!==picker.household)return;
+ picker.loading=false;picker.rows=data||[];
+ picker.error=error?"Couldn’t load this part of the menu.":"";
+ renderDatePicker();
+}
+function changePlannerMonth(step){
+ const picker=plannerPicker;
+ if(!picker||picker.saving)return;
+ const month=new Date(picker.month.getFullYear(),picker.month.getMonth()+step,1);
+ picker.month=month;picker.value=localISO(month);
+ void readPlannerMonth();
+}
+function renderDatePicker(){
+ const picker=plannerPicker,month=picker.month;
+ $("#datePickerMonth").textContent=month.toLocaleDateString("en-GB",{month:"long",year:"numeric"});
+ $("#datePickerSelectedLabel").textContent=formatDMY(picker.value);
+ $("#plannerSource").disabled=picker.saving;
+ const grid=$("#datePickerGrid");grid.replaceChildren();
+ for(const name of ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]){
+  const label=document.createElement("span");label.className="calendar-weekday";label.textContent=name;grid.append(label);
+ }
+ const first=new Date(month.getFullYear(),month.getMonth(),1),offset=(first.getDay()+6)%7;
+ const days=new Date(month.getFullYear(),month.getMonth()+1,0).getDate();
+ for(let i=0;i<offset;i++)grid.append(document.createElement("span"));
+ for(let day=1;day<=days;day++){
+  const date=new Date(month.getFullYear(),month.getMonth(),day,12),iso=localISO(date);
+  const count=picker.rows.filter(row=>row.entry_date===iso).length;
+  const button=document.createElement("button");
+  button.type="button";button.textContent=day;button.disabled=picker.saving;button.dataset.date=iso;
+  button.className="calendar-day"+(iso===picker.value?" selected":"")+(iso===ukToday()?" today":"")+(count?" has-meals":"");
+  button.setAttribute("aria-label",formatDMY(iso)+(count?", "+count+" planned":""));
+  button.setAttribute("aria-pressed",String(iso===picker.value));
+  button.onclick=()=>{picker.value=iso;renderDatePicker();grid.querySelector('[data-date="'+iso+'"]')?.focus();};
+  grid.append(button);
+ }
+ renderPlannerSlots();
+}
+function renderPlannerSlots(){
+ const picker=plannerPicker,host=$("#plannerSlots"),wholeDay=picker.action==="day";
+ const transfer=wholeDay||["transfer","reschedule"].includes(picker.action);
+ const source=picker.meal?.name||(wholeDay?picker.sourceRows.filter(row=>row.entry_date===picker.sourceDate).map(row=>row.name).join(", "):"");
+ $("#plannerMealSummary").textContent=source?(transfer&&picker.sourceDate?source+" · From "+formatDMY(picker.sourceDate):source):"";
+ host.replaceChildren();
+ const rows=picker.rows.filter(row=>row.entry_date===picker.value);
+ if(!picker.loading&&!picker.error){
+  for(const [type,label] of Object.entries(plannerSlots)){
+   const meals=rows.filter(row=>row.meal_type===type);
+   const browseOnly=wholeDay||transfer;
+   const item=document.createElement(browseOnly?"div":"button");
+   if(!browseOnly){
+    item.type="button";item.disabled=picker.saving;item.setAttribute("aria-pressed",String(type===picker.type));
+    item.onclick=()=>{picker.type=type;renderPlannerSlots();host.querySelector("[aria-pressed=true]")?.focus();};
+   }
+   item.className="planner-slot"+(!wholeDay&&type===picker.type?" selected":"");
+   const title=document.createElement("strong"),names=document.createElement("span");
+   title.textContent=label;names.textContent=meals.length?meals.map(row=>row.name).join(" · "):"Free";
+   item.append(title,names);host.append(item);
+  }
+ }
+ const target=wholeDay?rows:rows.filter(row=>row.meal_type===picker.type);
+ const sameDay=transfer&&picker.sourceDate===picker.value;
+ const duplicate=new Set(target.map(row=>row.meal_type)).size<target.length;
+ const actions=$("#plannerActions");
+ actions.replaceChildren();
+ let status=picker.loading?"Checking planned meals…":picker.error;
+ if(!status){
+  if(sameDay)status="Choose a different destination date.";
+  else if(duplicate)status="This slot has extra meals. Review them in the menu before continuing.";
+  else if(!transfer&&target.length)status="Choose a free meal slot to add this meal.";
+ }
+ $("#plannerStatus").textContent=picker.saving?"Saving plan…":status;
+ if(status||picker.saving)return;
+ const choices=transfer?
+  (target.length?[["swap",wholeDay?"Swap days":"Swap meals"]]:picker.action==="reschedule"?[["move","Reschedule meal"]]:[["copy",wholeDay?"Copy day":"Copy meal"],["move",wholeDay?"Move day":"Move meal"]]):
+  [["add","Add to meal plan"]];
+ for(const [mode,label] of choices){
+  const button=document.createElement("button");button.type="button";
+  button.className=mode==="copy"?"secondary-button":"primary-button";button.textContent=label;
+  button.onclick=()=>confirmDatePicker(mode,target);
+  actions.append(button);
+ }
+}
+async function confirmDatePicker(mode,target){
+ const picker=plannerPicker;
+ if(!picker||picker.saving||picker.loading||picker.household!==state.householdId)return;
+ picker.saving=true;renderDatePicker();
+ const wholeDay=picker.action==="day",type=wholeDay?null:picker.type;
+ let error;
+ try{
+  if(mode==="add"){
+   const {meal}=picker;
+   ({error}=await db.from("menu_entries").insert({household_id:picker.household,entry_date:picker.value,meal_type:type,
+    name:meal.name,image_key:meal.image_key||"dinner",ingredients:picker.action==="recipe"?recipeIngredients(meal):meal.ingredients||[],created_by:state.user.id,is_completed:false}));
+  }else{
+   const source=wholeDay?picker.sourceRows.filter(row=>row.entry_date===picker.sourceDate):[picker.meal];
+   ({error}=await db.rpc("transfer_menu_entries",{p_household_id:picker.household,p_source_date:picker.sourceDate,
+    p_target_date:picker.value,p_meal_type:type,p_mode:mode,p_source_ids:mealSnapshot(source),p_target_ids:mealSnapshot(target)}));
+  }
+ }catch{error={message:"Couldn’t reach the meal planner."};}
+ if(plannerPicker!==picker||picker.household!==state.householdId)return;
+ picker.saving=false;
+ if(error){
+  await readPlannerMonth();
+  if(plannerPicker===picker&&!picker.error)$("#plannerStatus").textContent=error.message;
+  return;
+ }
+ $("#datePickerDialog").close();
+ await showPlannerDay(picker.value);
+ toast({add:"Meal added to the plan.",copy:"Copied to "+dateLabel(picker.value)+".",move:"Moved to "+dateLabel(picker.value)+".",swap:"Meals swapped."}[mode]);
 }
 
-function openCopyDayDialog(){
- const select=$("#copyDaySource");select.innerHTML="";
- const byDate={};
- state.menuEntries.forEach(entry=>{(byDate[entry.entry_date]??=[]).push(entry);});
- const dates=Object.keys(byDate).sort();
- if(!dates.length)return toast("There are no planned meals to copy in the currently loaded fortnight.");
- dates.forEach(date=>{
-  const option=document.createElement("option");option.value=date;
-  const d=new Date(date+"T12:00:00");
-  option.textContent=`${d.toLocaleDateString("en-GB",{weekday:"short",day:"2-digit",month:"short",year:"numeric"})} · ${byDate[date].length} meal${byDate[date].length===1?"":"s"}`;
-  select.append(option);
- });
- $("#copyDayTarget").value="";
- $("#copyDayDialog").showModal();
-}
-async function copyWholeDay(e){
- e.preventDefault();
- const source=$("#copyDaySource").value,target=$("#copyDayTarget").value;
- if(!target)return toast("Choose a destination date.");
- if(source===target)return toast("Choose a different destination date.");
- const meals=state.menuEntries.filter(x=>x.entry_date===source);
- if(!meals.length)return toast("There are no meals on the selected day.");
- const targetMeals=state.menuEntries.filter(x=>x.entry_date===target);
- if(targetMeals.length){
-  const choice=await askSwapChoice("Destination day isn't empty",`The destination already has ${targetMeals.length} planned meal(s). Swap the two days?`);
-  if(choice!=="swap")return;
-   const sourceTypes=meals.map(x=>x.meal_type),targetTypes=targetMeals.map(x=>x.meal_type);
-   if(new Set(sourceTypes).size!==sourceTypes.length||new Set(targetTypes).size!==targetTypes.length){
-    return toast("One of these days already has duplicate meals in the same slot. Please remove the extra meal before swapping.");
-   }
-   let tempDate="9999-12-31";
-   const {data:tempRows,error:tempCheck}=await db.from("menu_entries").select("id").eq("household_id",state.householdId).eq("entry_date",tempDate);
-   if(tempCheck)return toast("Couldn't prepare the swap: "+tempCheck.message);
-   if(tempRows?.length)tempDate="9999-12-30";
-   const idsSource=meals.map(x=>x.id),idsTarget=targetMeals.map(x=>x.id);
-   const {error:stageError}=await db.from("menu_entries").update({entry_date:tempDate}).in("id",idsSource);
-   if(stageError)return toast("Couldn't start the day swap: "+stageError.message);
-   const {error:targetError}=await db.from("menu_entries").update({entry_date:source}).in("id",idsTarget);
-   if(targetError){
-    await db.from("menu_entries").update({entry_date:source}).in("id",idsSource);
-    return toast("Couldn't move the destination meals. The original day has been restored where possible.");
-   }
-   const {error:finishError}=await db.from("menu_entries").update({entry_date:target}).in("id",idsSource);
-   if(finishError)return toast("The swap is partly complete. Please refresh and check both days before trying again.");
-   $("#copyDayDialog").close();state.menuStart=localISO(mondayOf(new Date(target+"T12:00:00")));await loadMenu();toast("Days swapped successfully.");return;
- }
- const payload=meals.map(x=>({household_id:state.householdId,entry_date:target,meal_type:x.meal_type,name:x.name,image_key:x.image_key,ingredients:x.ingredients||[],created_by:state.user.id}));
- const {data,error}=await db.from("menu_entries").insert(payload).select("*");
- if(error)return toast("Couldn't copy day: "+error.message);
- $("#copyDayDialog").close();state.menuStart=localISO(mondayOf(new Date(target+"T12:00:00")));await loadMenu();toast(`${data.length} meals copied to ${dateLabel(target)}.`);
-}
 
 function renderMenu(){
  const host=$("#menuWeeks");if(!host)return;host.innerHTML="";
@@ -373,18 +418,17 @@ function renderMenu(){
    const isToday=iso===today;const day=document.createElement("div");day.className="menu-day"+(isToday?" menu-day-today":"");
    const dayhead=document.createElement("div");dayhead.className="menu-day-heading";dayhead.innerHTML=`<strong>${date.toLocaleDateString("en-GB",{weekday:"short"})}</strong><span class="menu-day-number">${date.getDate()}</span>${isToday?'<em class="today-label">TODAY</em>':""}`;day.append(dayhead);
    const meals=state.menuEntries.filter(x=>x.entry_date===iso).sort((a,b)=>["dinner","breakfast","lunch"].indexOf(a.meal_type)-["dinner","breakfast","lunch"].indexOf(b.meal_type));
-   const dinner=meals.find(x=>x.meal_type==="dinner");
-   const slots=[{type:"dinner",label:"Dinner",primary:true},...meals.filter(x=>x.meal_type!=="dinner").map(x=>({type:x.meal_type,label:x.meal_type==="breakfast"?"Breakfast":"Lunch",entry:x}))];
-   if(!dinner)slots[0].entry=null;else slots[0].entry=dinner;
+   const slots=meals.map(entry=>({type:entry.meal_type,label:plannerSlots[entry.meal_type],entry}));
+   if(!slots.some(slot=>slot.type==="dinner"))slots.unshift({type:"dinner",label:"Dinner"});
    slots.forEach(slot=>{
     const row=document.createElement("div");row.className="menu-meal-row";
     if(slot.entry){
      const completed=!!slot.entry.is_completed;row.classList.toggle("meal-completed",completed);
      const tick=document.createElement("button");tick.type="button";tick.className="meal-complete-toggle"+(completed?" checked":"");tick.textContent=completed?"✓":"";tick.setAttribute("role","checkbox");tick.setAttribute("aria-checked",String(completed));tick.setAttribute("aria-label",completed?"Mark meal as not eaten":"Mark meal as eaten");tick.onclick=()=>setMealCompleted(slot.entry,!completed);
-     const im=mealImage(slot.entry.image_key);const thumb=document.createElement("button");thumb.type="button";thumb.className="meal-thumb";setMealArt(thumb,slot.entry.image_key);thumb.title="Edit meal";thumb.onclick=()=>openMealDialog(iso,slot.type,slot.entry);
-     const info=document.createElement("button");info.type="button";info.className="meal-info";info.innerHTML=`<small>${slot.label}</small><strong></strong>`;info.querySelector("strong").textContent=slot.entry.name;info.onclick=()=>openMealDialog(iso,slot.type,slot.entry);
+     const thumb=document.createElement("button");thumb.type="button";thumb.className="meal-thumb";setMealArt(thumb,slot.entry.image_key);thumb.title="Edit meal";thumb.onclick=()=>openMealDialog(iso,slot.type,slot.entry);
+     const info=document.createElement("button");info.type="button";info.className="meal-info";info.innerHTML=`<small>${slot.label}</small><strong></strong>`;info.querySelector("strong").textContent=slot.entry.name;if(meals.filter(meal=>meal.meal_type===slot.type).length>1)info.querySelector("small").textContent=slot.label+" · Review duplicate";info.onclick=()=>openMealDialog(iso,slot.type,slot.entry);
      const add=document.createElement("button");add.type="button";add.className="meal-add-ingredients";add.textContent="＋ List";add.title="Add ingredients to shopping list";add.onclick=()=>addMealIngredients(slot.entry);
-     const copy=document.createElement("button");copy.type="button";copy.className="meal-copy-button";copy.textContent="Copy";copy.title="Copy this meal to another day";copy.onclick=()=>openCopyMealDialog(slot.entry);row.classList.add("menu-meal-filled");const actions=document.createElement("div");actions.className="menu-meal-actions";actions.append(add,copy);row.append(tick,thumb,info,actions);
+     const copy=document.createElement("button");copy.type="button";copy.className="meal-copy-button";copy.textContent="Move / copy";copy.title="Move, copy or swap this meal";copy.onclick=()=>openCopyMealDialog(slot.entry);row.classList.add("menu-meal-filled");const actions=document.createElement("div");actions.className="menu-meal-actions";actions.append(add,copy);row.append(tick,thumb,info,actions);
     }else{
      const add=document.createElement("button");add.type="button";add.className="menu-add-slot";add.textContent=`＋ Add ${slot.label.toLowerCase()}`;add.onclick=()=>openMealSourcePicker(iso,slot.type);row.append(add);
     }
@@ -413,9 +457,15 @@ function renderMissedMeals(){
   const meta=document.createElement("small");meta.textContent=`${entry.meal_type[0].toUpperCase()+entry.meal_type.slice(1)} · ${dateLabel(entry.entry_date)}`;
   info.append(name,meta);
   const actions=document.createElement("div");actions.className="missed-meal-actions";
-  const reschedule=document.createElement("button");reschedule.type="button";reschedule.className="secondary-button compact";reschedule.textContent="↗ Reschedule";reschedule.onclick=()=>{state.reschedulingMealId=entry.id;openDatePicker(ukToday(),entry.meal_type,"reschedule");};
+  const reschedule=document.createElement("button");reschedule.type="button";reschedule.className="secondary-button compact";reschedule.textContent="↗ Reschedule";reschedule.onclick=()=>openCopyMealDialog(entry,"reschedule");
   const eaten=document.createElement("button");eaten.type="button";eaten.className="primary-button compact";eaten.textContent="✓ Had it";eaten.onclick=()=>setMealCompleted(entry,true);
-  actions.append(reschedule,eaten);row.append(icon,info,actions);host.append(row);
+  const sameSlot=state.missedMeals.filter(other=>other.entry_date===entry.entry_date&&other.meal_type===entry.meal_type);
+ if(sameSlot.length>1){
+  meta.textContent+=" · Review duplicate";
+  const review=document.createElement("button");review.type="button";review.className="secondary-button compact";review.textContent="Review meal";
+  review.onclick=()=>openMealDialog(entry.entry_date,entry.meal_type,entry);actions.append(review);
+ }else actions.append(reschedule,eaten);
+ row.append(icon,info,actions);host.append(row);
  });
 }
 
@@ -429,49 +479,6 @@ async function setMealCompleted(entry,completed){
  renderMenu();toast(completed?"Meal marked as eaten.":"Meal marked as not eaten.");
 }
 function formatDMY(iso){const [y,m,d]=iso.split("-");return `${d}-${m}-${y}`;}
-function openDatePicker(defaultDate,mealType,action){
- state.datePickerValue=defaultDate||ukToday();
- const dt=new Date(`${state.datePickerValue}T12:00:00`);
- state.datePickerMonth=new Date(dt.getFullYear(),dt.getMonth(),1);
- state.datePickerAction=action||"new";
- $("#datePickerMealType").value=mealType||"dinner";
- renderDatePicker();
- $("#datePickerDialog").showModal();
-}
-function renderDatePicker(){
- const month=state.datePickerMonth;$("#datePickerMonth").textContent=month.toLocaleDateString("en-GB",{month:"long",year:"numeric"});
- $("#datePickerSelectedLabel").textContent=formatDMY(state.datePickerValue);
- const grid=$("#datePickerGrid");grid.innerHTML="";
- ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].forEach(x=>{const el=document.createElement("span");el.className="calendar-weekday";el.textContent=x;grid.append(el);});
- const first=new Date(month.getFullYear(),month.getMonth(),1),offset=(first.getDay()+6)%7;
- const days=new Date(month.getFullYear(),month.getMonth()+1,0).getDate();
- for(let i=0;i<offset;i++){const blank=document.createElement("span");blank.className="calendar-blank";grid.append(blank);}
- for(let day=1;day<=days;day++){
-  const d=new Date(month.getFullYear(),month.getMonth(),day),iso=localISO(d),b=document.createElement("button");b.type="button";b.className="calendar-day"+(iso===state.datePickerValue?" selected":"")+(iso===ukToday()?" today":"");b.textContent=day;b.onclick=()=>{state.datePickerValue=iso;renderDatePicker();};grid.append(b);
- }
-}
-async function confirmDatePicker(){
- const date=state.datePickerValue,type=$("#datePickerMealType").value,action=state.datePickerAction;
- $("#datePickerDialog").close();
- if(action==="favourite"){
-  const f=state.pendingFavourite;if(!f)return;
-  if(await hasMealInSlot(date,type))return;
-  const payload={household_id:state.householdId,entry_date:date,meal_type:type,name:f.name,image_key:f.image_key,ingredients:f.ingredients||[],created_by:state.user.id};
-  const {data,error}=await db.from("menu_entries").insert(payload).select("*").single();
-  if(error)return toast("Couldn't add favourite: "+error.message);
-  state.menuEntries.push(data);renderMenu();toast("Favourite added to menu.");
- }else if(action==="reschedule"){
-  const id=state.reschedulingMealId;const entry=state.missedMeals.find(x=>x.id===id);if(!entry)return;
-  if(await hasMealInSlot(date,type,id))return;
-  const {data,error}=await db.from("menu_entries").update({entry_date:date,meal_type:type}).eq("id",id).select("*").single();
-  if(error)return toast("Couldn't reschedule meal: "+error.message);
-  state.missedMeals=state.missedMeals.filter(x=>x.id!==id);
-  const windowStart=state.menuStart,windowEnd=new Date(`${windowStart}T12:00:00`);windowEnd.setDate(windowEnd.getDate()+state.menuWeekCount*7-1);
-  if(date<windowStart||date>localISO(windowEnd)){state.menuStart=localISO(mondayOf(new Date(`${date}T12:00:00`)));}
-  await loadMenu();toast(`“${entry.name}” rescheduled to ${formatDMY(date)}.`);
- }else openMealDialog(date,type,null);
-}
-
 function updateSelectedMealArt(){
  const selected=mealImage(state.selectedMealImage);
  setMealArt($("#selectedMealEmoji"),state.selectedMealImage);
@@ -534,7 +541,7 @@ async function addPreviewedFavourite(){
  const payload={household_id:state.householdId,entry_date:state.pendingMealDate,meal_type:state.pendingMealType,name:f.name,image_key:f.image_key,ingredients:f.ingredients||[],created_by:state.user.id};
  const {data,error}=await db.from("menu_entries").insert(payload).select("*").single();
  if(error)return toast("Couldn't add favourite: "+error.message);
- state.menuEntries.push(data);state.previewingFavourite=null;$("#favouritePreviewDialog").close();renderMenu();toast("Favourite added to menu.");
+ state.previewingFavourite=null;$("#favouritePreviewDialog").close();await loadMenu();toast("Favourite added to menu.");
 }
 function openMealDialog(date,type,entry){
  state.editingMealId=entry?.id||null;state.mealRecipeDetails=recipeDetails(entry);state.activeMenuSlot=type;state.selectedMealImage=entry?.image_key|| (type==="breakfast"?"breakfast":"dinner");
@@ -545,13 +552,31 @@ function openMealDialog(date,type,entry){
  $("#mealSaveFavourite").checked=false;$("#mealDialog").dataset.date=date;
  updateSelectedMealArt();
  $("#mealForm .meal-delete")?.remove();
- if(entry){const del=document.createElement("button");del.type="button";del.className="text-button meal-delete";del.textContent="Delete meal";del.onclick=async()=>{if(!confirm("Delete this meal from the menu?"))return;const {error}=await db.from("menu_entries").delete().eq("id",entry.id);if(error)return toast("Couldn't delete meal: "+error.message);state.menuEntries=state.menuEntries.filter(x=>x.id!==entry.id);$("#mealDialog").close();renderMenu();};$("#mealForm").append(del);}
+ if(entry){
+  const del=document.createElement("button");del.type="button";del.className="text-button meal-delete";del.textContent="Delete meal";
+  del.onclick=()=>{mealToDelete=entry;$("#deleteMealSummary").textContent="Remove "+entry.name+" from "+plannerSlots[entry.meal_type].toLowerCase()+" on "+formatDMY(entry.entry_date)+"?";$("#deleteMealDialog").showModal();};
+  $("#mealForm").append(del);
+ }
+
  $("#mealForm .meal-view-source")?.remove();
  if(state.mealRecipeDetails){
   const details=state.mealRecipeDetails,view=document.createElement("button");view.type="button";view.className="text-button meal-view-source";
   view.textContent="View recipe";view.onclick=()=>showMealRecipe({...entry,...details},details.source);$("#mealForm").append(view);
  }
  $("#mealDialog").showModal();
+}
+let mealToDelete=null;
+async function deleteSelectedMeal(){
+ const entry=mealToDelete,button=$("#confirmDeleteMeal");
+ if(!entry||button.disabled)return;
+ busy(button,true,"Deleting…");
+ try{
+  const {error}=await db.from("menu_entries").delete().eq("household_id",state.householdId).eq("id",entry.id);
+  if(error)throw error;
+  $("#deleteMealDialog").close();$("#mealDialog").close();mealToDelete=null;
+  await loadMenu();toast("Meal removed from the plan.");
+ }catch{toast("Couldn’t delete this meal. Please try again.");}
+ finally{busy(button,false);}
 }
 async function hasMealInSlot(date,type,excludeId=null){
  let query=db.from("menu_entries").select("id,name").eq("household_id",state.householdId).eq("entry_date",date).eq("meal_type",type);
@@ -562,7 +587,10 @@ async function hasMealInSlot(date,type,excludeId=null){
  return false;
 }
 async function saveMeal(e){
- e.preventDefault();const name=$("#mealName").value.trim();if(!name)return;
+ e.preventDefault();const name=$("#mealName").value.trim(),button=$("#mealForm button[type=submit]");
+ if(!name||button.disabled)return;
+ busy(button,true,"Saving…");
+ try{
  const date=$("#mealDialog").dataset.date,ingredients=parseIngredients($("#mealIngredients").value);
  if(await hasMealInSlot(date,$("#mealType").value,state.editingMealId))return;
  if(ingredients.length&&state.mealRecipeDetails)ingredients[0]={...ingredients[0],recipe:state.mealRecipeDetails};
@@ -571,9 +599,10 @@ async function saveMeal(e){
  if(state.editingMealId)result=await db.from("menu_entries").update(payload).eq("id",state.editingMealId).select("*").single();
  else result=await db.from("menu_entries").insert(payload).select("*").single();
  if(result.error)return toast("Couldn't save meal: "+result.error.message);
- if(state.editingMealId)state.menuEntries=state.menuEntries.map(x=>x.id===result.data.id?result.data:x);else state.menuEntries.push(result.data);
+
  if($("#mealSaveFavourite").checked)await saveFavouriteFrom(result.data);
- $("#mealDialog").close();renderMenu();toast("Meal saved.");
+ $("#mealDialog").close();await loadMenu();toast("Meal saved.");
+ }finally{busy(button,false);}
 }
 async function saveFavouriteFrom(entry){
  const {error}=await db.from("menu_favourites").upsert({household_id:state.householdId,name:entry.name,image_key:entry.image_key,ingredients:entry.ingredients,created_by:state.user.id},{onConflict:"household_id,name"});
@@ -609,7 +638,7 @@ function renderFavouritesList(){
  const actions=document.createElement("div");actions.className="favourite-actions";
  const details=recipeDetails(f);
  if(details){const view=document.createElement("button");view.type="button";view.className="secondary-button compact";view.textContent="View recipe";view.onclick=()=>showMealRecipe({...f,...details},details.source);actions.append(view);}
- const use=document.createElement("button");use.type="button";use.className="secondary-button compact";use.textContent="Add to menu";use.onclick=()=>{state.pendingFavourite=f;$("#favouritesDialog").close();openDatePicker(ukToday(),"dinner","favourite");};const remove=document.createElement("button");remove.type="button";remove.className="favourite-remove";remove.textContent="×";remove.title="Remove favourite";remove.setAttribute("aria-label",`Remove ${f.name} from favourites`);remove.onclick=async()=>{if(!confirm(`Remove “${f.name}” from favourite meals? This won't delete meals already planned.`))return;const {error}=await db.from("menu_favourites").delete().eq("id",f.id);if(error)return toast("Couldn't remove favourite: "+error.message);state.menuFavourites=state.menuFavourites.filter(x=>x.id!==f.id);renderFavouritesList();toast("Favourite removed.");};actions.append(use,remove);row.append(icon,content,categorySelect,actions);host.append(row);});
+ const use=document.createElement("button");use.type="button";use.className="secondary-button compact";use.textContent="Add to menu";use.onclick=()=>{$("#favouritesDialog").close();openDatePicker(ukToday(),"dinner","favourite",f);};const remove=document.createElement("button");remove.type="button";remove.className="favourite-remove";remove.textContent="×";remove.title="Remove favourite";remove.setAttribute("aria-label",`Remove ${f.name} from favourites`);remove.onclick=async()=>{if(!confirm(`Remove “${f.name}” from favourite meals? This won't delete meals already planned.`))return;const {error}=await db.from("menu_favourites").delete().eq("id",f.id);if(error)return toast("Couldn't remove favourite: "+error.message);state.menuFavourites=state.menuFavourites.filter(x=>x.id!==f.id);renderFavouritesList();toast("Favourite removed.");};actions.append(use,remove);row.append(icon,content,categorySelect,actions);host.append(row);});
 }
 async function showFavourites(){await loadFavouriteCategories();await loadMenuFavourites();$("#favouriteSearch").value="";$("#favouriteCategoryFilter").innerHTML='<option value="all">All categories</option>';favouriteCategories.forEach(c=>{const o=document.createElement("option");o.value=c;o.textContent=c;$("#favouriteCategoryFilter").append(o);});renderFavouritesList();$("#favouritesDialog").showModal();}
 
@@ -664,12 +693,15 @@ function showMealRecipe(recipe,source){
 
  $('#mealRecipeDialog').showModal();
 }
-async function saveFinderFavourite(recipe){
+function recipeIngredients(recipe){
  const details=recipeDetails(recipe)||{servings:recipe.servings||null,url:safeURL(recipe.url),source:recipe.source||'TheMealDB',image:safeURL(recipe.image),steps:recipe.steps||[],instructions:recipe.instructions||''};
- const ingredients=uniqueIngredients(recipe.ingredients||[]).map((item,index)=>index===0?{...item,recipe:details}:item);
+ return uniqueIngredients(recipe.ingredients||[]).map((item,index)=>index===0?{...item,recipe:details}:item);
+}
+async function saveFinderFavourite(recipe){
+ const ingredients=recipeIngredients(recipe);
  const {error}=await db.from('menu_favourites').upsert({household_id:state.householdId,name:recipe.name,image_key:'dinner',ingredients,created_by:state.user.id},{onConflict:'household_id,name',ignoreDuplicates:true});
- if(error)return toast("Couldn't save favourite: "+error.message);
- await loadMenuFavourites();toast('Favourite is ready to use.');
+ if(error){toast("Couldn't save favourite: "+error.message);return false;}
+ await loadMenuFavourites();toast('Saved in Favourite meals.');return true;
 }
 let recipeImportAttempt=0;
 async function previewImportedRecipe(event){
@@ -690,10 +722,13 @@ async function previewImportedRecipe(event){
    recipe=importRecipe(data.url||link,JSON.stringify(data.recipe),form.elements.title.value,form.elements.servings.value);
   }
   $('#recipeImportDialog').close();showMealRecipe(recipe,recipe.source);
-  const actions=document.createElement('div');actions.className='dialog-actions';
-  const save=document.createElement('button');save.type='button';save.className='secondary-button';save.textContent='Save favourite';save.onclick=async()=>{save.disabled=true;try{await saveFinderFavourite(recipe);}finally{save.disabled=false;}};
-  const add=document.createElement('button');add.type='button';add.className='primary-button';add.textContent='Add ingredients';add.onclick=()=>addMealIngredients(recipe);
-  actions.append(save,add);$('#mealRecipeContent').append(actions);
+  const actions=document.createElement('div');actions.className='dialog-actions imported-recipe-actions';
+  const save=document.createElement('button');save.type='button';save.className='secondary-button';save.textContent='Save to favourites';
+  save.onclick=async()=>{busy(save,true,'Saving…');try{if(await saveFinderFavourite(recipe))save.dataset.saved='true';}finally{busy(save,false);if(save.dataset.saved){save.textContent='Saved to favourites';save.disabled=true;}}};
+  const plan=document.createElement('button');plan.type='button';plan.className='primary-button';plan.textContent='Add to meal plan';
+  plan.onclick=()=>openDatePicker(ukToday(),'dinner','recipe',recipe);
+  const add=document.createElement('button');add.type='button';add.className='secondary-button';add.textContent='Add ingredients';add.onclick=()=>addMealIngredients(recipe);
+  actions.append(plan,save,add);$('#mealRecipeContent').prepend(actions);
  }catch(error){if(current()){$('#recipeManual').open=true;msg('#recipeImportError',error instanceof SyntaxError?'That recipe data is unreadable. Paste the ingredient lines instead.':error.message,true);}}
  finally{busy(button,false);}
 }
@@ -1683,7 +1718,7 @@ function wire(){
  $("#themeButton").onclick=()=>{state.theme=state.theme==="dark"?"light":"dark";localStorage.setItem("lb-theme",state.theme);theme();};$("#themeSelect").onchange=e=>{state.theme=e.target.value;localStorage.setItem("lb-theme",state.theme);theme();};
  $("#menuPrev").onclick=()=>{const d=new Date(`${state.menuStart}T12:00:00`);d.setDate(d.getDate()-state.menuWeekCount*7);state.menuStart=localISO(d);loadMenu();};
  $("#menuNext").onclick=()=>{const d=new Date(`${state.menuStart}T12:00:00`);d.setDate(d.getDate()+state.menuWeekCount*7);state.menuStart=localISO(d);loadMenu();};
- $("#menuToday").onclick=()=>{state.menuStart=localISO(mondayOf(civilToday()));loadMenu();};$("#menuCopyDay").onclick=openCopyDayDialog;$("#closeCopyMeal").onclick=()=>$("#copyMealDialog").close();$("#cancelCopyMeal").onclick=()=>$("#copyMealDialog").close();$("#copyMealForm").onsubmit=copySingleMealSubmit;$("#swapNowButton").onclick=()=>finishSwapChoice("swap");$("#cancelSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#closeSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#swapChoiceDialog").addEventListener("cancel",()=>finishSwapChoice("cancel"));$("#swapNowButton").onclick=()=>finishSwapChoice("swap");$("#cancelSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#closeSwapChoice").onclick=()=>finishSwapChoice("cancel");$("#swapChoiceDialog").addEventListener("cancel",()=>finishSwapChoice("cancel"));$("#closeCopyDay").onclick=()=>$("#copyDayDialog").close();$("#cancelCopyDay").onclick=()=>$("#copyDayDialog").close();$("#copyDayForm").onsubmit=copyWholeDay;$("#menuJumpDate").onchange=()=>{const value=$("#menuJumpDate").value;if(!value)return;state.menuStart=localISO(mondayOf(new Date(value+"T12:00:00")));loadMenu();};
+ $("#menuToday").onclick=()=>{state.menuStart=localISO(mondayOf(civilToday()));loadMenu();};$("#menuCopyDay").onclick=openCopyDayDialog;$("#menuJumpDate").onchange=()=>{const value=$("#menuJumpDate").value;if(!value)return;state.menuStart=localISO(mondayOf(new Date(value+"T12:00:00")));loadMenu();};
  $("#closeMealRecipe").onclick=()=>$("#mealRecipeDialog").close();$("#menuFavourites").onclick=showFavourites;$("#openMealFinder").onclick=openMealFinder;$("#closeMealFinder").onclick=()=>$("#mealFinderDialog").close();$("#mealFinderDialog").addEventListener("close",()=>{++mealFinderRequest;mealFinderController?.abort();});$("#findMealsButton").onclick=findMealsFromIngredients;$("#manageFavouriteCategories").onclick=manageFavouriteCategories;$("#addCategorySubmit").onclick=saveManagedCategory;$("#closeManageCategories").onclick=()=>$("#manageCategoriesDialog").close();$("#favouriteSearch").addEventListener("input",renderFavouritesList);$("#favouriteCategoryFilter").addEventListener("change",renderFavouritesList);$("#closeMealSource").onclick=()=>$("#mealSourceDialog").close();$("#cancelMealSource").onclick=()=>$("#mealSourceDialog").close();$("#closeDayFavourites").onclick=()=>$("#dayFavouritesDialog").close();$("#closeFavouritePreview").onclick=()=>$("#favouritePreviewDialog").close();$("#backToDayFavourites").onclick=()=>{$("#favouritePreviewDialog").close();showFavouritePicker(state.pendingMealDate,state.pendingMealType);};$("#addPreviewedFavourite").onclick=addPreviewedFavourite;
  $("#enableDeviceStatus").onclick=()=>{
   ++deviceGeneration;deviceDisabled=false;$("#enableDeviceStatus").hidden=true;void refreshLoungeStatus();
@@ -1710,9 +1745,16 @@ function wire(){
  $("#useMealIcon").onclick=()=>{rememberMealIcon(state.selectedMealImage);updateSelectedMealArt();$("#mealIconPickerDialog").close();};
  $("#mealIconSearch").addEventListener("input",renderMealIconPicker);
  $("#mealIconMore").onclick=()=>{state.mealIconsExpanded=!state.mealIconsExpanded;renderMealIconPicker();};$("#closeMealDialog").onclick=()=>$("#mealDialog").close();$("#cancelMeal").onclick=()=>$("#mealDialog").close();$("#closeFavourites").onclick=()=>$("#favouritesDialog").close();
- $("#closeListPicker").onclick=()=>$("#shoppingListPickerDialog").close();$("#cancelListPicker").onclick=()=>$("#shoppingListPickerDialog").close();$("#confirmListPicker").onclick=confirmMealIngredients;$("#closeDatePicker").onclick=()=>$("#datePickerDialog").close();$("#cancelDatePicker").onclick=()=>$("#datePickerDialog").close();$("#confirmDatePicker").onclick=confirmDatePicker;
- $("#datePrevMonth").onclick=()=>{state.datePickerMonth.setMonth(state.datePickerMonth.getMonth()-1);renderDatePicker();};
- $("#dateNextMonth").onclick=()=>{state.datePickerMonth.setMonth(state.datePickerMonth.getMonth()+1);renderDatePicker();};
+ $("#closeListPicker").onclick=()=>$("#shoppingListPickerDialog").close();$("#cancelListPicker").onclick=()=>$("#shoppingListPickerDialog").close();$("#confirmListPicker").onclick=confirmMealIngredients; $("#closeDatePicker").onclick=()=>{if(!plannerPicker?.saving)$("#datePickerDialog").close();};
+ $("#datePickerDialog").addEventListener("cancel",event=>{if(plannerPicker?.saving)event.preventDefault();});
+ $("#datePickerDialog").addEventListener("close",()=>{if(!$("#datePickerDialog").open){++plannerRead;plannerPicker=null;}});
+ $("#datePrevMonth").onclick=()=>changePlannerMonth(-1);$("#dateNextMonth").onclick=()=>changePlannerMonth(1);
+ $("#plannerSource").onchange=event=>{plannerPicker.sourceDate=event.currentTarget.value;renderPlannerSlots();};
+ const closeMealDelete=()=>{if(!$("#confirmDeleteMeal").disabled)$("#deleteMealDialog").close();};
+ $("#closeDeleteMeal").onclick=closeMealDelete;$("#cancelDeleteMeal").onclick=closeMealDelete;
+ $("#confirmDeleteMeal").onclick=deleteSelectedMeal;
+ $("#deleteMealDialog").addEventListener("cancel",event=>{if($("#confirmDeleteMeal").disabled)event.preventDefault();});
+
  $("#likeListButton").onclick=approveList;$("#dismissApproval").onclick=()=>{state.approvalDismissed=true;$("#approvalCard").classList.add("hidden");};
  $("#shareButton").onclick=()=>$("#shareDialog").showModal();$("#confirmShare").onclick=async e=>{e.preventDefault();$("#shareDialog").close();if(!state.partner)return toast("Your partner hasn't joined yet.");const version=state.listStatus?.list_version??1;const {error}=await db.from("shopping_list_shares").insert({household_id:state.householdId,list_version:version,sender_id:state.user.id,recipient_id:state.partner.user_id});if(error){toast("Couldn\'t share: "+error.message);return;}const notify=await db.from("share_events").insert({household_id:state.householdId,sender_id:state.user.id,recipient_id:state.partner.user_id});if(notify.error)console.warn(notify.error);state.approvalDismissed=false;await refreshListStatus();toast(`Shared ${currentList()?.name||"list"} with ${state.partner.display_name}.`);};
  $("#settingsDialog").addEventListener("click",e=>{if(e.target===$("#settingsDialog"))$("#settingsDialog").close();});$("#shareDialog").addEventListener("click",e=>{if(e.target===$("#shareDialog"))$("#shareDialog").close();});
@@ -1768,7 +1810,7 @@ function refreshAfterReconnect(){
 async function init(){state.menuStart=localISO(mondayOf(civilToday()));theme();wire();handleCalendarReturn();setInterval(()=>{if(state.items.length)renderItems();updateDashboardDateTime();},60*1000);setInterval(()=>{if(document.visibilityState==="visible"&&state.user&&!state.homeConnected&&navigator.onLine)refreshAfterReconnect();},30000);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshAfterReconnect();});window.addEventListener("online",refreshAfterReconnect);window.addEventListener("offline",()=>{$("#syncLabel").textContent="Offline";state.homeConnected=false;if(loungeReplyQueue)renderLoungeReplyProgress(loungeReplyQueue);});const {data:{session}}=await db.auth.getSession();if(session?.user){state.user=session.user;try{await enter();}catch(e){loggedOut();msg("#authMessage",e.message,true);}}else loggedOut();db.auth.onAuthStateChange(async(_,session)=>{if(session?.user&&!state.user){state.user=session.user;try{await enter();}catch(e){msg("#authMessage",e.message,true);}}});if("serviceWorker"in navigator&&location.protocol.startsWith("http")){
   let refreshing=false;
   navigator.serviceWorker.addEventListener("controllerchange",()=>{if(!refreshing){refreshing=true;location.reload();}});
-  navigator.serviceWorker.register("./sw.js?v=2.0.1",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("./sw.js?v=2.0.2",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();
