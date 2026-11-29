@@ -1,3 +1,31 @@
+# Luke & Beth Shopping List — 2.0.5
+
+## Urgent sharing notification compatibility hotfix
+
+Based on the supplied 2.0.4 GitHub snapshot (commit c9ca5fa028eea722cdfeeee3e19ddb03e9e6a62b).
+
+- Only the intended recipient may see or approve an outstanding incoming share.
+- A dismissal is saved locally per household, user and share ID; refreshing or switching lists does not clear it. A new share ID can show a new notification.
+- Legacy household-wide share/approval controls are temporarily restricted to the oldest shared list named Shopping List (case-insensitive). Other lists remain usable and live synced; approval controls are hidden. If that main list is renamed or made private, approval controls are unavailable until a shared list with the original name exists.
+- Corrected compact status labels and guarded sharing/approval actions.
+- Version, asset query strings, manifest and service-worker cache bumped to 2.0.5.
+- No SQL or Edge Function changes. Keep the existing Supabase deployment (including the Wallace acknowledgement hotfix, if still installed).
+- Existing historical share records are household-wide and cannot be reliably assigned to a list; old records are displayed only on the main list. Changes in other lists can still invalidate legacy approvals. Full per-list approval tracking requires a coordinated future migration. Dismissal is device-local; re-sharing is needed to present a dismissed prompt again.
+
+## Install
+Upload and replace app.js, index.html, sw.js, manifest.webmanifest and README.md at the repository root in one GitHub commit. Do not delete other files. Open the app on both phones and apply the update prompt. Keep 2.0.4 as a rollback point. No Supabase changes are needed.
+
+## Verify on both devices
+- Sender never sees their own approval banner; recipient sees a pending valid share on the main list only.
+- Dismiss, switch lists and reopen; the same share stays dismissed on that device. A fresh share can show again.
+- Birthday/private lists never display legacy share controls; items still sync.
+- Recipient can like a fresh current-version share; sender sees approved status. Changes invalidate approvals using existing household-wide rules.
+- Check Lounge, Menu and Shopping Mode, which are otherwise unchanged.
+
+Automated syntax and focused UI-state checks are performed locally; live two-device verification remains outstanding.
+
+## Historical README (1.9.5; retained for reference only — do not follow its old deployment instructions)
+
 # Luke & Beth Shopping List — 1.9.5
 
 ## Lounge character behaviour patch
