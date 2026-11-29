@@ -15,7 +15,7 @@ const ids = {
  apples: "40000000-0000-4000-8000-000000000002",
  bread: "40000000-0000-4000-8000-000000000003",
 };
-const migration = path.join(__dirname, "../../supabase/migrations/20261129210337_shopping_offline_and_list_sharing.sql");
+const migration = path.join(__dirname, "../../supabase/migrations/20261129213105_shopping_offline_and_list_sharing.sql");
 
 async function createDatabase(){
  const db=new PGlite();
