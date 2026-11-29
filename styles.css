@@ -1000,3 +1000,9 @@ main > .list-status-card + .share-button{
 .imported-recipe-actions { flex-wrap: wrap; margin: 0 0 10px; gap: 6px; }
 .imported-recipe-actions button { min-height: 42px; padding-inline: 10px; }
 #plannerActions { flex-wrap: wrap; }
+#syncLabel[data-tone="waiting"], #shoppingModeSync[data-tone="waiting"] { color: var(--muted, inherit); }
+.live-status:has([data-tone="waiting"]) > i { background: #d29936; }
+.live-status:has([data-tone="error"]) > i { background: #dd6969; }
+.live-status:has([data-tone="offline"]) > i { background: #8a95a6; }
+#shoppingModeSync { margin-inline-start: auto; text-align: end; }
+.list-share-notifications { display: grid; gap: .5rem; justify-items: start; }

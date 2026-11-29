@@ -1,8 +1,9 @@
-const CACHE = "luke-beth-shopping-v2.0.5";
-const VERSION = "2.0.5";
+const CACHE = "luke-beth-shopping-v2.1.0";
+const VERSION = "2.1.0";
 const CORE = [
  "./", "./index.html", "./styles.css?v=" + VERSION, "./app.js?v=" + VERSION,
- "./shopping-core.js?v=" + VERSION, "./vendor/supabase-2.119.2.js", "./manifest.webmanifest?v=" + VERSION,
+ "./shopping-core.js?v=" + VERSION, "./shopping-sync.js?v=" + VERSION, "./shopping-app.js?v=" + VERSION,
+ "./vendor/supabase-2.119.2.js", "./manifest.webmanifest?v=" + VERSION,
  "./icon.svg", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png",
  "./images/wallace-avatar.png", "./images/gromit-avatar.png",
  "./images/sausages.png", "./images/bangers-mash.png", "./images/chicken-nuggets.png",
