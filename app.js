@@ -1,6 +1,6 @@
 const SUPABASE_URL="https://vzyllteamuhvbgmoyfgr.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY="sb_publishable_kSby2ywwkDb8qGy4gGPQbg_DcXaO3xF";
-const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{auth:{storageKey:SHOPPING_AUTH_KEY}});
 const {ukToday,civilToday,parseIngredients,uniqueIngredients,shoppingIngredients,safeURL,importRecipe,mergeMessages}=shoppingCore;
 const $=s=>document.querySelector(s);
 let waitingWorker=null;
@@ -14,10 +14,10 @@ let loungeTypingTimer=null;
 let loungeTypingClearTimer=null;
 const loungeRemoteTyping=new Map();
 function toast(s){const e=$("#toast");if(!e){console.info(s);return;}e.textContent=s;e.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove("show"),2500);}
-function appNotice(title,body){
+function appNotice(title,body,tag="luke-beth-message"){
  toast(body);
  if(!("Notification" in window)||Notification.permission!=="granted"||document.visibilityState!=="visible")return;
- const options={body,icon:"./icon-192.png",badge:"./icon-192.png",tag:"luke-beth-share"};
+ const options={body,icon:"./icon-192.png",badge:"./icon-192.png",tag};
  if("serviceWorker" in navigator){navigator.serviceWorker.ready.then(reg=>reg.showNotification(title,options)).catch(e=>console.warn("Browser notification unavailable",e));}
  else{try{new Notification(title,options);}catch(e){console.warn("Browser notification unavailable",e);}}
 }
@@ -53,17 +53,14 @@ function showApp(){
  theme();renderHousehold();renderListStatus();
 }
 function currentList(){return state.lists.find(x=>x.id===state.currentListId)||state.lists[0]||null;}
-// Legacy approval records have no list_id. Only the original named shopping list
-// may use this workflow until the per-list migration is released.
-function approvalList(){return state.lists.filter(l=>l.is_shared&&String(l.name).trim().toLowerCase()==="shopping list").sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||String(a.id).localeCompare(String(b.id)))[0]||null;}
-function approvalListActive(){const list=approvalList();return !!list&&currentList()?.id===list.id;}
+function approvalListActive(){return !!currentList()?.is_shared;}
 function approvalScreenActive(){return $("#appShell").classList.contains("shopping-tab-active")&&!state.shoppingMode;}
-function validShare(share){return !!(state.user&&state.partner&&share&&share.household_id===state.householdId&&share.sender_id!==share.recipient_id&&((share.sender_id===state.user.id&&share.recipient_id===state.partner.user_id)||(share.recipient_id===state.user.id&&share.sender_id===state.partner.user_id)));}
-function pendingIncomingShare(){const share=state.latestShare;return approvalListActive()&&approvalScreenActive()&&validShare(share)&&share.recipient_id===state.user.id&&!state.latestApproval&&!!state.listStatus&&String(share.list_version)===String(state.listStatus.list_version)?share:null;}
-const dismissedShareKeys=new Set();
-function dismissalKey(share){return `lb-dismiss-share:${state.householdId}:${state.user.id}:${share.id}`;}
-function shareDismissed(share){const key=dismissalKey(share);try{return dismissedShareKeys.has(key)||localStorage.getItem(key)==="1";}catch{return dismissedShareKeys.has(key);}}
-function dismissIncomingShare(){const share=pendingIncomingShare();if(share){const key=dismissalKey(share);dismissedShareKeys.add(key);try{localStorage.setItem(key,"1");}catch{}}renderListStatus();}
+function validShare(share){return !!(state.user&&share&&share.list_id===state.currentListId&&share.household_id===state.householdId&&share.sender_id!==share.recipient_id&&[share.sender_id,share.recipient_id].includes(state.user.id));}
+function pendingIncomingShare(){const share=state.latestShare;return approvalListActive()&&approvalScreenActive()&&validShare(share)&&share.recipient_id===state.user.id&&!share.dismissed_at&&!state.listHasPendingEdits&&!state.latestApproval&&share.list_version===state.listStatus?.list_version?share:null;}
+async function dismissIncomingShare(){
+ const share=pendingIncomingShare();if(!share)return;
+ await saveShoppingChange(share.list_id,[{kind:"dismiss",patch:{share:share.id}}]);
+}
 function renderListControls(){
  const current=currentList();if(!$("#listSwitcherButton"))return;
  if(current){$("#activeListName").textContent=current.name;$("#listSwitcherButton").setAttribute("aria-label",`Switch shopping list. Current list: ${current.name}`);$("#activeListVisibility").textContent=current.is_shared?"Shared":"Private";$("#activeListVisibility").className=current.is_shared?"shared-pill":"private-pill";$("#listHeadingTitle").textContent=current.name;$("#listHeadingDescription").textContent=current.is_shared?"Shared with your household":"Only visible to you";}
@@ -71,28 +68,26 @@ function renderListControls(){
  const host=$("#manageLists");if(host){host.innerHTML="";state.lists.forEach(list=>{const row=document.createElement("div");row.className="manage-list-row";const info=document.createElement("div");info.className="manage-list-info";const title=document.createElement("strong");title.textContent=`${list.icon||"🛒"} ${list.name}`;const sub=document.createElement("span");sub.textContent=list.is_shared?"Shared with household":"Private to you";info.append(title,sub);const actions=document.createElement("div");actions.className="manage-list-actions";if(list.owner_id===state.user.id){const toggle=document.createElement("button");toggle.className="secondary-button compact";toggle.textContent=list.is_shared?"Make private":"Make shared";toggle.onclick=()=>changeListVisibility(list);const rename=document.createElement("button");rename.className="secondary-button compact";rename.textContent="Rename";rename.onclick=()=>renameList(list);const del=document.createElement("button");del.className="delete-item";del.textContent="×";del.title="Delete list";del.onclick=()=>deleteList(list);actions.append(toggle,rename,del);}row.append(info,actions);host.append(row);});}
  renderListStatus();
 }
-let listRefreshVersion=0;
 async function refreshCurrentList(){
- const household=state.householdId,list=state.currentListId;
- if(!household||!list)return;
- const version=++listRefreshVersion;
- const [{data:items,error},{data:activity}]=await Promise.all([
-  db.from('shopping_items').select('*').eq('household_id',household).eq('list_id',list).order('created_at'),
-  db.from('activity_events').select('*').eq('household_id',household).eq('list_id',list).order('created_at',{ascending:false}).limit(12)
- ]);
- if(version!==listRefreshVersion||household!==state.householdId||list!==state.currentListId)return;
- if(error){toast("Couldn't load this list: "+error.message);return;}
- state.items=items||[];
- state.activity=(activity||[]).map(x=>({...x,display_name:state.members.find(m=>m.user_id===x.actor_id)?.display_name||'Household member'}));
- renderItems();renderActivity();renderListStatus();
+ const ctx=shoppingContext;
+ if(!activeShopping(ctx))return;
+ await readShoppingRecord(ctx);
+ queueShoppingSync(ctx,[state.currentListId]);
 }
 
-async function switchList(id){if(!state.lists.some(x=>x.id===id))return;state.currentListId=id;state.items=[];state.activity=[];renderItems();renderActivity();localStorage.setItem(`lb-current-list-${state.householdId}`,id);renderListControls();await refreshCurrentList();}
+async function switchList(id){
+ const ctx=shoppingContext;
+ if(!activeShopping(ctx)||!state.lists.some(x=>x.id===id))return;
+ state.currentListId=id;renderShoppingRecord(ctx);renderListControls();
+ try{await shoppingSync.selectList(ctx.user,ctx.household,id);}
+ catch{if(activeShopping(ctx))toast("Couldn't remember your selected list on this device.");}
+ if(activeShopping(ctx))await refreshCurrentList();
+}
 function createList(){const form=$("#createListForm");form.reset();$("#newListVisibility").value="shared";$("#createListDialog").showModal();setTimeout(()=>$("#newListName").focus(),80);}
-async function submitCreateList(e){e.preventDefault();const clean=$("#newListName").value.trim();if(!clean)return toast("Please enter a list name.");const shared=$("#newListVisibility").value==="shared";const button=$("#confirmCreateList");busy(button,true,"Creating…");const {data,error}=await db.from("shopping_lists").insert({household_id:state.householdId,owner_id:state.user.id,name:clean.slice(0,40),icon:"🛒",is_shared:shared}).select("*").single();busy(button,false);if(error)return toast("Couldn't create list: "+error.message);$("#createListDialog").close();state.lists.push(data);await switchList(data.id);toast(`${data.name} created as ${shared?"a shared":"a private"} list.`);}
-async function changeListVisibility(list){const next=!list.is_shared;const promptText=next?`Make “${list.name}” shared? Your partner will immediately see its existing items.`:`Make “${list.name}” private? Your partner will no longer be able to see it.`;if(!confirm(promptText))return;const {data,error}=await db.from("shopping_lists").update({is_shared:next}).eq("id",list.id).select("*").single();if(error)return toast("Couldn't change visibility: "+error.message);Object.assign(list,data);renderListControls();if(state.currentListId===list.id)await refreshCurrentList();toast(next?"List is now shared.":"List is now private.");}
-async function renameList(list){const name=prompt("Rename list:",list.name);if(name===null)return;const clean=name.trim();if(!clean)return toast("List name can't be empty.");const {data,error}=await db.from("shopping_lists").update({name:clean.slice(0,40)}).eq("id",list.id).select("*").single();if(error)return toast("Couldn't rename list: "+error.message);Object.assign(list,data);renderListControls();toast("List renamed.");}
-async function deleteList(list){if(state.lists.length<2)return toast("You need to keep at least one list.");if(!confirm(`Delete “${list.name}” and all its items? This cannot be undone.`))return;const {error}=await db.from("shopping_lists").delete().eq("id",list.id);if(error)return toast("Couldn't delete list: "+error.message);state.lists=state.lists.filter(x=>x.id!==list.id);if(state.currentListId===list.id)state.currentListId=state.lists[0].id;localStorage.setItem(`lb-current-list-${state.householdId}`,state.currentListId);renderListControls();await refreshCurrentList();toast("List deleted.");}
+async function submitCreateList(e){e.preventDefault();const ctx=shoppingContext;const clean=$("#newListName").value.trim();if(!clean)return toast("Please enter a list name.");const shared=$("#newListVisibility").value==="shared";const button=$("#confirmCreateList");busy(button,true,"Creating…");const {data,error}=await db.from("shopping_lists").insert({household_id:state.householdId,owner_id:state.user.id,name:clean.slice(0,40),icon:"🛒",is_shared:shared}).select("*").single();busy(button,false);if(!activeShopping(ctx))return;if(!activeShopping(ctx))return;if(error)return toast("Couldn't create list: "+error.message);$("#createListDialog").close();state.lists.push(data);await saveShoppingHome(ctx);await switchList(data.id);toast(`${data.name} created as ${shared?"a shared":"a private"} list.`);}
+async function changeListVisibility(list){const ctx=shoppingContext;const next=!list.is_shared;const promptText=next?`Make “${list.name}” shared? Your partner will immediately see its existing items.`:`Make “${list.name}” private? Your partner will no longer be able to see it.`;if(!confirm(promptText))return;const {data,error}=await db.from("shopping_lists").update({is_shared:next}).eq("id",list.id).select("*").single();if(!activeShopping(ctx))return;if(error)return toast("Couldn't change visibility: "+error.message);Object.assign(list,data);await saveShoppingHome(ctx);if(!activeShopping(ctx))return;renderListControls();queueShoppingSync(ctx,[list.id]);renderShoppingRecord(ctx);toast(next?"List is now shared.":"List is now private.");}
+async function renameList(list){const ctx=shoppingContext;const name=prompt("Rename list:",list.name);if(name===null)return;const clean=name.trim();if(!clean)return toast("List name can't be empty.");const {data,error}=await db.from("shopping_lists").update({name:clean.slice(0,40)}).eq("id",list.id).select("*").single();if(!activeShopping(ctx))return;if(error)return toast("Couldn't rename list: "+error.message);Object.assign(list,data);await saveShoppingHome(ctx);if(!activeShopping(ctx))return;renderListControls();queueShoppingSync(ctx,[list.id]);toast("List renamed.");}
+async function deleteList(list){const ctx=shoppingContext;if(state.lists.length<2)return toast("You need to keep at least one list.");if(!confirm(`Delete “${list.name}” and all its items? This cannot be undone.`))return;const {error}=await db.from("shopping_lists").delete().eq("id",list.id);if(!activeShopping(ctx))return;if(error)return toast("Couldn't delete list: "+error.message);state.lists=state.lists.filter(x=>x.id!==list.id);if(state.currentListId===list.id)state.currentListId=state.lists[0].id;await saveShoppingHome(ctx);if(!activeShopping(ctx))return;renderListControls();await refreshCurrentList();toast("List deleted.");}
 let editingShoppingItem=null,deletingShoppingItem=null;
 function openEditItem(item){
  editingShoppingItem=item;$("#editItemName").value=item.name;$("#editItemDialog").showModal();$("#editItemName").focus();
@@ -109,9 +104,7 @@ function openDeleteItem(item){deletingShoppingItem=item;$("#deleteItemMessage").
 function closeDeleteItem(){deletingShoppingItem=null;$("#deleteItemDialog").close();}
 async function confirmDeleteShoppingItem(){
  const item=deletingShoppingItem;if(!item)return;
- const previous=[...state.items];state.items=state.items.filter(x=>x.id!==item.id);renderItems();closeDeleteItem();
- const {error}=await db.from("shopping_items").delete().eq("id",item.id);
- if(error){state.items=previous;renderItems();toast("Couldn't delete: "+error.message);}else{toast("Item deleted.");await refreshListStatus();}
+ if(await saveShoppingChange(item.list_id,[{kind:"delete",item:item.id,patch:{}}]))closeDeleteItem();
 }
 let categoryEditingItem=null;
 function openItemCategoryPicker(item){
@@ -123,7 +116,7 @@ function openItemCategoryPicker(item){
   if((item.category||guessShoppingCategory(item.name))===cat)button.classList.add("selected");
   const label=document.createElement("span");label.textContent=cat;
   const tick=document.createElement("span");tick.className="category-choice-tick";tick.textContent=(item.category||guessShoppingCategory(item.name))===cat?"✓":"";
-  button.append(label,tick);button.onclick=async()=>{await setItemCategory(item,cat);closeItemCategoryPicker();};host.append(button);
+  button.append(label,tick);button.onclick=async()=>{if(await setItemCategory(item,cat))closeItemCategoryPicker();};host.append(button);
  });
  $("#itemCategoryDialog").showModal();
 }
@@ -135,7 +128,7 @@ function buildItemRow(item,shopping=false){
  if(!shopping){
   const addedAt=item.created_at?new Date(item.created_at).getTime():0;const isNew=Number.isFinite(addedAt)&&addedAt>0&&(Date.now()-addedAt)<2*60*60*1000;n.classList.toggle("is-new",isNew);n.setAttribute("aria-label",isNew?`${item.name}, newly added`:item.name);n.title=isNew?"Added in the last 2 hours · Tap to edit":"Tap to edit item name";
   n.addEventListener("click",()=>openEditItem(item));
-  const q=document.createElement("div");q.className="qty";const m=document.createElement("button");m.type="button";m.textContent="−";m.disabled=item.quantity<=1;const count=document.createElement("strong");count.textContent=item.quantity;const plus=document.createElement("button");plus.type="button";plus.textContent="+";m.onclick=()=>update(item,{quantity:Math.max(1,item.quantity-1)});plus.onclick=()=>update(item,{quantity:Math.min(99,item.quantity+1)});q.append(m,count,plus);
+  const q=document.createElement("div");q.className="qty";const m=document.createElement("button");m.type="button";m.textContent="−";m.disabled=item.quantity<=1;const count=document.createElement("strong");count.textContent=item.quantity;const plus=document.createElement("button");plus.type="button";plus.textContent="+";m.onclick=()=>update(item,{quantity_delta:-1});plus.onclick=()=>update(item,{quantity_delta:1});q.append(m,count,plus);
   const category=document.createElement("button");category.type="button";category.className="item-category-trigger";category.textContent="C";const currentCategory=item.category||guessShoppingCategory(item.name);category.style.setProperty("--category-accent",categoryAccentColor(currentCategory));category.setAttribute("aria-label",`Change category for ${item.name}`);category.title=`Category: ${currentCategory} · Tap to change`;category.onclick=()=>openItemCategoryPicker(item);
   const del=document.createElement("button");del.type="button";del.className="delete-item";del.textContent="×";del.setAttribute("aria-label",`Delete ${item.name}`);del.title=`Delete ${item.name}`;del.onclick=()=>openDeleteItem(item);row.append(c,n,q,category,del);
  }else{const q=document.createElement("span");q.className="shopping-mode-quantity";q.textContent=item.quantity>1?`×${item.quantity}`:"";row.append(c,n,q);}
@@ -838,14 +831,17 @@ const CATEGORY_KEY="lb-show-shopping-categories";
 state.showShoppingCategories=localStorage.getItem(CATEGORY_KEY)==="true";
 function normalizeItemName(name){return String(name||"").trim().toLowerCase().replace(/\s+/g," ");}
 async function loadHouseholdCategories(){
+ const ctx=shoppingContext;
+ if(!activeShopping(ctx))return;
  const [cats,rules]=await Promise.all([
-  db.from("household_categories").select("*").eq("household_id",state.householdId).order("sort_order").order("name"),
-  db.from("household_item_category_rules").select("*").eq("household_id",state.householdId)
+  shoppingRequest(signal=>db.from("household_categories").select("*").eq("household_id",ctx.household).order("sort_order").order("name").abortSignal(signal)),
+  shoppingRequest(signal=>db.from("household_item_category_rules").select("*").eq("household_id",ctx.household).abortSignal(signal))
  ]);
- if(cats.error||rules.error){console.warn("Category tables unavailable. Run the 1.7.13 SQL migration.",cats.error||rules.error);SHOP_CATEGORIES=[...DEFAULT_SHOP_CATEGORIES];learnedCategoryRules=[];return;}
+ if(!activeShopping(ctx)||cats.error||rules.error)return;
  const custom=(cats.data||[]).map(x=>x.name);
  SHOP_CATEGORIES=[...new Set([...DEFAULT_SHOP_CATEGORIES,...custom])];
  learnedCategoryRules=rules.data||[];
+ await saveShoppingHome(ctx);
 }
 const CATEGORY_CONCEPTS={
  "Fruit & Veg":["fruit","vegetable","produce","salad","fresh produce","greengrocery"],
@@ -929,27 +925,24 @@ function guessShoppingCategory(name){
  const ranked=[...scores.entries()].filter(([cat,score])=>cat!=="Other"&&score>0).sort((a,b)=>b[1]-a[1]);
  return ranked.length?ranked[0][0]:"Other";
 }
-async function categoryForNewItem(name){
+function categoryForNewItem(name,list=state.currentListId){
  const normalized=normalizeItemName(name);
+ const ctx=shoppingContext;
+ const scoped=activeShopping(ctx)&&ctx.record?shoppingSync.listState(ctx.record,ctx.household,list):null;
+ const recent=scoped?.pending.slice().reverse().find(change=>(change.privateRemember||change.patch.remember)&&
+  change.itemName===normalized)?.patch.category;
+ if(recent&&SHOP_CATEGORIES.includes(recent))return recent;
+ const privateRule=scoped?.privateRules?.find(rule=>rule.name===normalized)?.category;
+ if(privateRule&&SHOP_CATEGORIES.includes(privateRule))return privateRule;
  const rule=learnedCategoryRules.find(x=>x.normalized_item_name===normalized);
  if(rule&&SHOP_CATEGORIES.includes(rule.category))return rule.category;
  return guessShoppingCategory(name);
 }
-async function backfillItemCategories(){
- const uncategorised=state.items.filter(x=>!x.category);
- for(const item of uncategorised){
-  const category=await categoryForNewItem(item.name);item.category=category;
-  db.from("shopping_items").update({category}).eq("id",item.id).then(({error})=>{if(error)console.warn("Category save failed",error);});
- }
-}
 async function setItemCategory(item,category){
- if(!SHOP_CATEGORIES.includes(category))return;
- if(!await update(item,{category}))return;
- const normalized=normalizeItemName(item.name);
- const {data,error}=await db.from("household_item_category_rules").upsert({household_id:state.householdId,normalized_item_name:normalized,category,updated_by:state.user.id},{onConflict:"household_id,normalized_item_name"}).select("*").single();
- if(error){toast("Category changed, but couldn't save the learning rule. Check the SQL migration.");return;}
- learnedCategoryRules=learnedCategoryRules.filter(x=>x.normalized_item_name!==normalized);learnedCategoryRules.push(data);
- toast(`I'll remember ${item.name} as ${category}.`);
+ if(!SHOP_CATEGORIES.includes(category))return false;
+ const shared=!!state.lists.find(list=>list.id===item.list_id)?.is_shared;
+ return saveShoppingChange(item.list_id,[{kind:"patch",item:item.id,patch:{category,remember:shared},
+  privateRemember:!shared,itemName:normalizeItemName(item.name)}]);
 }
 let renamingCategory=null;
 function renderManageCategories(){
@@ -977,22 +970,26 @@ async function renameCategory(e){
  e.preventDefault();if(!renamingCategory)return;const next=$("#renameCategoryName").value.trim();
  if(!next)return;if(SHOP_CATEGORIES.some(x=>x.toLowerCase()===next.toLowerCase()&&x!==renamingCategory))return toast("That category already exists.");
  const old=renamingCategory;
- const {error}=await db.from("household_categories").update({name:next}).eq("household_id",state.householdId).eq("name",old);
+ const ctx=shoppingContext;
+ const {error}=await db.rpc("shopping_manage_category",{p_actor:ctx.user,p_household:ctx.household,p_old:old,p_new:next});
+ if(!activeShopping(ctx))return;
  if(error)return toast("Couldn't rename category: "+error.message);
- const {error:ruleError}=await db.from("household_item_category_rules").update({category:next}).eq("household_id",state.householdId).eq("category",old);
- if(ruleError)return toast("Category renamed, but some learning rules may need checking.");
- const {error:itemError}=await db.from("shopping_items").update({category:next}).eq("household_id",state.householdId).eq("category",old);
- if(itemError)return toast("Category renamed, but some existing items may not have updated.");
  SHOP_CATEGORIES=SHOP_CATEGORIES.map(x=>x===old?next:x);learnedCategoryRules=learnedCategoryRules.map(x=>x.category===old?{...x,category:next}:x);
+ await saveShoppingHome(ctx);
+ if(!activeShopping(ctx))return;
+ queueShoppingSync(ctx,state.lists.map(list=>list.id));
  $("#renameCategoryDialog").close();renamingCategory=null;renderManageCategories();renderItems();toast("Category renamed.");
 }
 async function deleteCategory(name){
  if(!confirm(`Delete the custom category "${name}"? Items using it will be moved to Other.`))return;
- const {error}=await db.from("household_categories").delete().eq("household_id",state.householdId).eq("name",name);
+ const ctx=shoppingContext;
+ const {error}=await db.rpc("shopping_manage_category",{p_actor:ctx.user,p_household:ctx.household,p_old:name,p_new:null});
+ if(!activeShopping(ctx))return;
  if(error)return toast("Couldn't delete category: "+error.message);
- await db.from("shopping_items").update({category:"Other"}).eq("household_id",state.householdId).eq("category",name);
- await db.from("household_item_category_rules").delete().eq("household_id",state.householdId).eq("category",name);
  SHOP_CATEGORIES=SHOP_CATEGORIES.filter(x=>x!==name);learnedCategoryRules=learnedCategoryRules.filter(x=>x.category!==name);
+ await saveShoppingHome(ctx);
+ if(!activeShopping(ctx))return;
+ queueShoppingSync(ctx,state.lists.map(list=>list.id));
  renderManageCategories();renderItems();toast(`${name} deleted. Its items moved to Other.`);
 }
 const CATEGORY_ACCENT_COLORS=["#55b6e8","#e58b55","#69b987","#bd91ed","#e17b9b","#c5a65b","#4ebbb2","#df9c55","#8c9ee8","#98a2b3"];
@@ -1207,10 +1204,7 @@ function setShoppingMode(enabled){
  renderListStatus();
 }
 async function update(item,patch){
- const previous={...item};Object.assign(item,patch);renderItems();
- const {data,error}=await db.from("shopping_items").update({...patch,updated_by:state.user.id,updated_at:new Date().toISOString()}).eq("id",item.id).select("*").single();
- if(error){Object.assign(item,previous);renderItems();toast("Couldn't save: "+error.message);return false;}
- Object.assign(item,data);renderItems();await refreshListStatus();return true;
+ return saveShoppingChange(item.list_id,[{kind:"patch",item:item.id,patch}]);
 }
 
 function activityDescription(a){
@@ -1230,47 +1224,33 @@ function activityDescription(a){
 }
 function renderActivity(){const host=$("#activity");host.innerHTML="";state.activity.slice(0,12).forEach(a=>{const row=document.createElement("div");row.className="activity-row";const av=document.createElement("span");av.className="activity-avatar";av.textContent=(a.display_name||"?")[0];const cp=document.createElement("span");cp.className="activity-copy";const b=document.createElement("strong");b.textContent=(a.display_name||"Someone")+" ";cp.append(b,document.createTextNode(activityDescription(a)));const tm=document.createElement("span");tm.className="activity-time";tm.textContent=new Date(a.created_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});row.append(av,cp,tm);host.append(row);});if(!state.activity.length)host.textContent="Your list activity will appear here.";const dash=$("#dashboardActivity");if(dash)dash.innerHTML=host.innerHTML;}
 async function refreshActivity(){
- if(!state.user||!state.householdId)return;
- const household=state.householdId,list=state.currentListId;
- const [{data,error},{data:members}] = await Promise.all([
-  db.from("activity_events").select("*").eq("household_id",state.householdId).eq("list_id",state.currentListId).order("created_at",{ascending:false}).limit(12),
-  db.from("household_members").select("user_id,display_name").eq("household_id",state.householdId)
- ]);
- if(error||!data||household!==state.householdId||list!==state.currentListId)return;
- const names=Object.fromEntries((members||[]).map(x=>[x.user_id,x.display_name]));
- state.activity=data.map(x=>({...x,display_name:names[x.actor_id]||"Household member"}));
- renderActivity();
+ await refreshCurrentList();
 }
 async function load(){
+ const user=state.user,household=state.householdId;
+ const ctx=activeShopping(shoppingContext)?shoppingContext:newShoppingContext(user.id,household);
+ ctx.sessionUser=user;
+ const request=++homeRequest;
+ const current=()=>activeShopping(ctx)&&request===homeRequest;
  const [lr,mr,hr]=await Promise.all([
-  db.from("shopping_lists").select("*").eq("household_id",state.householdId).order("created_at"),
-  db.from("household_members").select("user_id,display_name,joined_at").eq("household_id",state.householdId),
-  db.from("households").select("id,name,invite_code,created_by").eq("id",state.householdId).single()
+  shoppingRequest(signal=>db.from("shopping_lists").select("*").eq("household_id",household).order("created_at").abortSignal(signal)),
+  shoppingRequest(signal=>db.from("household_members").select("user_id,display_name,joined_at").eq("household_id",household).abortSignal(signal)),
+  shoppingRequest(signal=>db.from("households").select("id,name,invite_code,created_by").eq("id",household).single().abortSignal(signal))
  ]);
- for(const r of [lr,mr,hr])if(r.error)throw r.error;
- state.lists=lr.data||[];if(!state.lists.length)throw new Error("No shopping lists were found. Please run the 1.5.0 database setup SQL in Supabase.");
- state.members=mr.data||[];state.member=state.members.find(x=>x.user_id===state.user.id)||state.member;
- state.partner=state.members.find(x=>x.user_id!==state.user.id)||null;state.household=hr.data;
- const saved=localStorage.getItem(`lb-current-list-${state.householdId}`);state.currentListId=state.lists.some(x=>x.id===saved)?saved:(state.lists.find(x=>x.is_shared)?.id||state.lists[0].id);
- showApp();renderListControls();await loadHouseholdCategories();await refreshCurrentList();void backfillItemCategories();await refreshListStatus();$("#syncLabel").textContent=navigator.onLine?"Connecting…":"Offline";
-}
-let listStatusVersion=0;
-async function refreshListStatus(){
- if(!state.user||!state.householdId)return;
- const household=state.householdId,version=++listStatusVersion;
- const [sr,shr]=await Promise.all([
-  db.from("shopping_list_state").select("household_id,list_version,updated_at").eq("household_id",state.householdId).maybeSingle(),
-  db.from("shopping_list_shares").select("id,household_id,list_version,sender_id,recipient_id,created_at").eq("household_id",state.householdId).order("created_at",{ascending:false}).limit(1).maybeSingle()
- ]);
- if(sr.error||shr.error||household!==state.householdId||version!==listStatusVersion)return;
- const share=shr.data;let approval=null;
- if(share){
-  const {data,error}=await db.from("shopping_list_approvals").select("household_id,list_version,user_id,approved_at").eq("household_id",state.householdId).eq("list_version",share.list_version).eq("user_id",share.recipient_id).maybeSingle();
-  if(!error)approval=data||null;
+ if(!current())return;
+ for(const result of [lr,mr,hr])if(result.error){
+  if(ctx.record?.home){ctx.failed=true;reportShoppingSync();return;}
+  throw result.error;
  }
- if(household!==state.householdId||version!==listStatusVersion)return;
- state.listStatus=sr.data||null;state.latestShare=share||null;state.latestApproval=approval;
- renderListStatus();
+ ctx.reachable=true;
+ const home={lists:lr.data,members:mr.data,household:hr.data,
+  selected:state.currentListId||ctx.record?.home?.selected||localStorage.getItem("lb-current-list-"+household)};
+ applyShoppingHome(ctx,home,{choose:true});
+ await saveShoppingHome(ctx);
+ if(!current())return;
+ renderShoppingRecord(ctx);
+ if(state.lists.length)queueShoppingSync(ctx,state.lists.map(list=>list.id),true);
+ void loadHouseholdCategories();
 }
 function updateCompactListStatus(kind,symbol,title){
  const indicator=$("#compactListStatus"),icon=$("#compactStatusIcon"),label=$("#compactStatusText");
@@ -1281,7 +1261,8 @@ function updateCompactListStatus(kind,symbol,title){
 }
 function renderListStatus(){
  const card=$("#listStatusCard"),approval=$("#approvalCard");if(!card||!approval)return;
- const version=state.listStatus?.list_version??1,share=validShare(state.latestShare)?state.latestShare:null,partner=state.partner;
+ const version=state.listStatus?.list_version,share=validShare(state.latestShare)?state.latestShare:null,partner=state.partner;
+ const listName=currentList()?.name||"the list";
  card.className="list-status-card";approval.classList.add("hidden");
  const shareButton=$("#shareButton"),shareHint=$("#shareHint");
  if(!approvalListActive()||!approvalScreenActive()){
@@ -1289,19 +1270,20 @@ function renderListStatus(){
   updateCompactListStatus("neutral","•","Live sync");$("#compactListStatus").classList.add("hidden");return;
  }
  const allItemsBought=state.items.every(item=>item.is_bought);
- if(shareButton)shareButton.classList.toggle("hidden",allItemsBought);
- if(shareHint)shareHint.classList.toggle("hidden",allItemsBought);
+ if(shareButton)shareButton.classList.remove("hidden");
+ if(shareHint)shareHint.classList.remove("hidden");
  let symbol="↗",title="Ready to share",text=partner?`Share the latest list with ${partner.display_name} for approval.`:"Invite your partner to join your household first.",kind="status-neutral";
- if(allItemsBought){kind="status-liked";symbol="✓";title="All done!";text="You're up to date. Nothing left to buy.";} 
- else if(share&&Number(share.list_version)<Number(version)){
+ if(share&&(share.list_version!==version||state.listHasPendingEdits)){
   kind="status-changed";symbol="◷";title="Changes made";text=`Share with ${partner?.display_name||"your partner"} for a new like.`;
- }else if(share&&Number(share.list_version)===Number(version)){
+ }else if(share&&share.list_version===version){
   if(state.latestApproval){kind="status-liked";symbol="👍";title=share.recipient_id===state.user?.id?"You have liked the list ✓":`${state.partner?.display_name||"Your partner"} has liked the list ✓`;text=share.recipient_id===state.user?.id?`You're up to date with ${state.members.find(m=>m.user_id===share.sender_id)?.display_name||"your partner"}.`:"You're both up to date.";}
-  else if(share.recipient_id===state.user?.id){
-   kind="status-awaiting";symbol="➤";title=`${state.members.find(m=>m.user_id===share.sender_id)?.display_name||"Your partner"} shared the list`;text="Review the latest list and like to confirm.";
-   if(pendingIncomingShare()&&!shareDismissed(share)){approval.classList.remove("hidden");$("#approvalTitle").textContent=`${state.members.find(m=>m.user_id===share.sender_id)?.display_name||"Your partner"} shared the list`;$("#approvalText").textContent="Review the changes and like to confirm.";}
+  else if(share.recipient_id===state.user?.id&&share.dismissed_at){
+   title="Ready to share";text="You dismissed this review request.";
+  }else if(share.recipient_id===state.user?.id){
+   kind="status-awaiting";symbol="➤";title=`${state.members.find(m=>m.user_id===share.sender_id)?.display_name||"Your partner"} shared ${listName}`;text="Review the latest list and like to confirm.";
+   if(pendingIncomingShare()){approval.classList.remove("hidden");$("#approvalTitle").textContent=title;$("#approvalText").textContent="Review the changes and like to confirm.";}
   }else{kind="status-awaiting";symbol="◷";title=`Shared with ${state.partner?.display_name||"your partner"}`;text=`Waiting for ${state.partner?.display_name||"them"} to review and like the list.`;}
- }
+ }else if(allItemsBought&&state.listStatus){kind="status-liked";symbol="✓";title="All done!";text="Nothing left to buy.";}
  const compactKind=kind.replace(/^status-/,"");
  const compactSymbol=compactKind==="liked"?"✓":compactKind==="changed"?"↻":compactKind==="awaiting"?"!":"↗";
  const compactTitle=compactKind==="liked"?(allItemsBought?"All done":"All up to date"):compactKind==="changed"?"Changes made":compactKind==="awaiting"?(share?.recipient_id===state.user?.id?"Review shared list":"Waiting for review"):"Ready to share";
@@ -1309,14 +1291,13 @@ function renderListStatus(){
  card.classList.add(kind);$("#statusSymbol").textContent=symbol;$("#statusTitle").textContent=title;$("#statusText").textContent=text;applyListStatusTheme();
  $("#shareLabel").textContent="Share with "+(partner?.display_name||"your partner");
  $("#shareHint").textContent=kind==="status-liked"?"The latest list has been approved by both of you.":kind==="status-awaiting"?"Your partner will see a prompt to review and like the list.":"Changes sync automatically. Share when you're ready for approval.";
- $("#shareButton").disabled=!partner;
+ $("#shareButton").disabled=!partner||!state.listStatus||state.listHasPendingEdits;
 }
 async function approveList(){
  const share=pendingIncomingShare();if(!share){renderListStatus();return;}
  const b=$("#likeListButton");busy(b,true,"Saving…");
- const {error}=await db.from("shopping_list_approvals").upsert({household_id:state.householdId,list_version:share.list_version,user_id:state.user.id},{onConflict:"household_id,list_version,user_id"});
- busy(b,false);if(error){toast("Couldn't save your like: "+error.message);return;}
- await refreshListStatus();toast("You've liked the latest shopping list.");
+ try{await saveShoppingChange(share.list_id,[{kind:"approve",patch:{share:share.id}}]);}
+ finally{busy(b,false);}
 }
 function renderHousehold(){
  $("#inviteCodeDisplay").textContent=state.household?.invite_code||"Not available";
@@ -1347,39 +1328,136 @@ async function setEditing(editing){
  $("#selfPerson").classList.toggle("editing",!!editing);
 }
 function subscribe(){
- if(state.channel)return;
- const household=state.householdId,user=state.user.id;
- const current=()=>household===state.householdId&&user===state.user?.id;
- state.channel=db.channel("home-"+household,{config:{presence:{key:state.user.id}}})
- .on("presence",{event:"sync"},updatePresence)
- .on("postgres_changes",{event:"*",schema:"public",table:"household_members",filter:`household_id=eq.${state.householdId}`},async()=>{const {data}=await db.from("household_members").select("user_id,display_name,joined_at").eq("household_id",state.householdId);if(data&&current()){state.members=data;state.partner=data.find(m=>m.user_id!==state.user.id)||null;showApp();}})
- .on("postgres_changes",{event:"*",schema:"public",table:"shopping_lists",filter:`household_id=eq.${state.householdId}`},async()=>{const {data}=await db.from("shopping_lists").select("*").eq("household_id",state.householdId).order("created_at");if(data&&current()){state.lists=data;if(!state.lists.some(x=>x.id===state.currentListId)){state.currentListId=state.lists.find(x=>x.is_shared)?.id||state.lists[0]?.id; state.items=[];state.activity=[];renderItems();renderActivity();}renderListControls();await refreshCurrentList();}})
- .on("postgres_changes",{event:"*",schema:"public",table:"shopping_items",filter:`household_id=eq.${state.householdId}`},async()=>{await refreshCurrentList();await refreshListStatus();})
- .on("postgres_changes",{event:"*",schema:"public",table:"activity_events",filter:"household_id=eq."+state.householdId},()=>refreshActivity())
- .on("postgres_changes",{event:"*",schema:"public",table:"menu_entries",filter:"household_id=eq."+state.householdId},()=>{if(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden"))void loadMenu();})
-
- .on("postgres_changes",{event:"INSERT",schema:"public",table:"share_events",filter:`household_id=eq.${state.householdId}`},payload=>{if(current()&&payload.new.recipient_id===user&&payload.new.sender_id!==user)appNotice("Luke & Beth Shopping List","Your partner shared the shopping list.");})
- .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_state",filter:`household_id=eq.${state.householdId}`},()=>refreshListStatus())
- .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_shares",filter:`household_id=eq.${state.householdId}`},()=>{if(current())refreshListStatus();})
- .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_approvals",filter:`household_id=eq.${state.householdId}`},()=>refreshListStatus())
- .subscribe(async status=>{
+ if(state.channel||!state.user||!state.householdId)return;
+ const ctx=shoppingContext,household=state.householdId;
+ const current=()=>activeShopping(ctx)&&state.channel===channel;
+ const channel=db.channel("home-"+household,{config:{presence:{key:state.user.id}}})
+ .on("presence",{event:"sync"},()=>{if(current())updatePresence();})
+ .on("postgres_changes",{event:"*",schema:"public",table:"household_members",filter:"household_id=eq."+household},()=>{
+  if(current())void load().catch(()=>{});
+ })
+ .on("postgres_changes",{event:"*",schema:"public",table:"shopping_lists",filter:"household_id=eq."+household},()=>{
+  if(current())void refreshShoppingDirectory(ctx);
+ })
+ .on("postgres_changes",{event:"*",schema:"public",table:"shopping_list_sync_state",filter:"household_id=eq."+household},payload=>{
+  if(current()&&state.lists.some(list=>list.id===payload.new?.list_id))queueShoppingSync(ctx,[payload.new.list_id]);
+ })
+ .on("postgres_changes",{event:"*",schema:"public",table:"household_item_category_rules",filter:"household_id=eq."+household},()=>{
+  if(current())void loadHouseholdCategories();
+ })
+ .on("postgres_changes",{event:"*",schema:"public",table:"menu_entries",filter:"household_id=eq."+household},()=>{
+  if(current()&&(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden")))void loadMenu();
+ });
+ state.channel=channel;
+ channel.subscribe(status=>{
   if(!current())return;
-  if(status==="SUBSCRIBED"){state.homeConnected=true;$("#syncLabel").textContent="Live sync connected";await setEditing(false);void refreshCurrentList();void refreshListStatus();void drainLoungeReplies();}
-  else if(["CHANNEL_ERROR","TIMED_OUT","CLOSED"].includes(status)){state.homeConnected=false;$("#syncLabel").textContent="Reconnecting…";}
+  state.homeConnected=status==="SUBSCRIBED";
+  reportShoppingSync();
+  if(state.homeConnected){
+   void setEditing(false);
+   queueShoppingSync(ctx,state.lists.map(list=>list.id),true);
+   void refreshShoppingDirectory(ctx);
+   void drainLoungeReplies();
+  }
  });
 }
-async function enter(){const {data,error}=await db.from("household_members").select("*").eq("user_id",state.user.id).limit(1);if(error)throw error;if(!data?.length){state.member={display_name:$("#authName").value.trim()||state.user.user_metadata?.display_name||state.user.email.split("@")[0]};setup();return;}state.member=data[0];state.householdId=data[0].household_id;await load();subscribe();}
-async function auth(e){e.preventDefault();const btn=$("#authSubmit");busy(btn,true,"Connecting…");msg("#authMessage","");try{const email=$("#authEmail").value.trim(),password=$("#authPassword").value,name=$("#authName").value.trim();if(state.authMode==="signup"){const {data,error}=await db.auth.signUp({email,password,options:{data:{display_name:name}}});if(error)throw error;if(!data.session){msg("#authMessage","Account created. Check your email to confirm it, then come back and sign in.");return;}state.user=data.user;state.member={display_name:name};setup();}else{const {data,error}=await db.auth.signInWithPassword({email,password});if(error)throw error;state.user=data.user;await enter();}}catch(e){msg("#authMessage",e.message,true);}finally{busy(btn,false);}}
+let enteringUser=null;
+function cachedSessionUser(){
+ try{
+  const session=JSON.parse(localStorage.getItem(SHOPPING_AUTH_KEY)||"null");
+  return session?.access_token&&session?.refresh_token&&localStorage.getItem(SHOPPING_SIGNED_OUT_KEY)!==session.user?.id?session.user:null;
+ }catch{return null;}
+}
+async function enter(){
+ const user=state.user;
+ if(!user||enteringUser===user.id)return;
+ enteringUser=user.id;
+ const current=()=>state.user?.id===user.id;
+ try{
+  let record;
+  try{record=await shoppingSync.account(user.id);}catch{}
+  if(!current())return;
+  if(record?.home&&!activeShopping(shoppingContext)){
+   state.householdId=record.home.household.id;
+   const ctx=newShoppingContext(user.id,state.householdId);
+   ctx.record=record;ctx.sessionUser=user;
+   applyShoppingHome(ctx,record.home,{choose:true});
+  }
+  if(!navigator.onLine&&activeShopping(shoppingContext)){reportShoppingSync();return;}
+  const {data,error}=await shoppingRequest(signal=>db.from("household_members").select("*").eq("user_id",user.id).maybeSingle().abortSignal(signal));
+  if(!current())return;
+  if(error){
+   if(activeShopping(shoppingContext)){shoppingContext.failed=true;reportShoppingSync();return;}
+   throw error;
+  }
+  if(!data){
+   if(activeShopping(shoppingContext))await clearAccountView();
+   await shoppingSync.saveHome(user.id,null).catch(()=>{});
+   if(state.user&&state.user.id!==user.id)return;
+   state.user=user;
+   state.member={display_name:$("#authName").value.trim()||user.user_metadata?.display_name||user.email.split("@")[0]};
+   setup();return;
+  }
+  if(state.householdId&&state.householdId!==data.household_id){
+   await clearAccountView();
+   if(state.user&&state.user.id!==user.id)return;
+   state.user=user;
+  }
+  state.member=data;
+  state.householdId=data.household_id;
+  await load();
+  if(current())subscribe();
+ }finally{if(enteringUser===user.id)enteringUser=null;}
+}
+async function auth(e){
+ e.preventDefault();
+ const btn=$("#authSubmit");
+ busy(btn,true,"Connecting…");msg("#authMessage","");
+ try{
+  const email=$("#authEmail").value.trim(),password=$("#authPassword").value,name=$("#authName").value.trim();
+  if(state.authMode==="signup"){
+   const {data,error}=await db.auth.signUp({email,password,options:{data:{display_name:name}}});
+   if(error)throw error;
+   if(!data.session){msg("#authMessage","Account created. Check your email to confirm it, then come back and sign in.");return;}
+   localStorage.removeItem(SHOPPING_SIGNED_OUT_KEY);
+   state.user=data.user;state.member={display_name:name};setup();
+  }else{
+   const {data,error}=await db.auth.signInWithPassword({email,password});
+   if(error)throw error;
+   localStorage.removeItem(SHOPPING_SIGNED_OUT_KEY);
+   state.user=data.user;await enter();
+  }
+ }catch(error){msg("#authMessage",error.message,true);}
+ finally{busy(btn,false);}
+}
 async function createHome(){const b=$("#createHousehold");busy(b,true,"Creating…");msg("#setupMessage","");try{const {data,error}=await db.rpc("create_household",{p_display_name:state.member.display_name});if(error)throw error;const r=Array.isArray(data)?data[0]:data;state.householdId=r.household_id;msg("#setupMessage","Household created! Your private invite code is "+r.invite_code+". Send it to Beth.");const cp=document.createElement("button");cp.className="secondary-button";cp.textContent="Copy invite code";cp.onclick=()=>navigator.clipboard.writeText(r.invite_code).then(()=>toast("Invite code copied."));$("#setupMessage").append(document.createElement("br"),cp);await load();subscribe();}catch(e){msg("#setupMessage",e.message,true);}finally{busy(b,false);}}
 async function joinHome(){const code=$("#inviteCode").value.trim().toUpperCase();if(!code)return msg("#setupMessage","Enter the invite code first.",true);const b=$("#joinHousehold");busy(b,true,"Joining…");try{const {data,error}=await db.rpc("join_household",{p_invite_code:code,p_display_name:state.member.display_name});if(error)throw error;state.householdId=data;await load();subscribe();toast("You've joined the shared list!");}catch(e){msg("#setupMessage",e.message,true);}finally{busy(b,false);}}
-async function signOut(){
+async function clearAccountView(){
  const channels=[state.channel,state.loungeChannel].filter(Boolean);
+ if(shoppingContext)clearTimeout(shoppingContext.timer);
+ shoppingContext=null;++homeRequest;shareDialogList=null;
  state.channel=null;state.loungeChannel=null;state.user=null;state.member=null;state.householdId=null;
  state.items=[];state.lists=[];state.activity=[];state.menuEntries=[];state.menuFavourites=[];state.missedMeals=[];state.currentListId=null;
  state.homeConnected=false;state.members=[];state.household=null;state.partner=null;state.latestShare=null;state.latestApproval=null;state.listStatus=null;
+ state.calendar={connected:false,loading:false,loaded:false,shifts:[],email:null,error:null};
+ state.weather={loading:false,loaded:false,data:null,error:null,shiftId:null};
+ SHOP_CATEGORIES=[...DEFAULT_SHOP_CATEGORIES];learnedCategoryRules=[];
+ editingShoppingItem=null;deletingShoppingItem=null;categoryEditingItem=null;
  ++mealFinderRequest;mealFinderController?.abort();
- resetLounge();renderLoungeMessages();renderItems();renderActivity();loggedOut();
- await Promise.all(channels.map(channel=>db.removeChannel(channel)));await db.auth.signOut();
+ document.querySelectorAll("dialog[open]").forEach(dialog=>dialog.close());
+ $("#listShareNotifications")?.replaceChildren();
+ $("#newItem").value="";$("#loungeMessageInput").value="";
+ resetLounge();renderLoungeMessages();setShoppingMode(false);renderItems();renderActivity();loggedOut();
+ await Promise.allSettled(channels.map(channel=>db.removeChannel(channel)));
+}
+async function signOut(){
+ const user=state.user?.id;
+ if(user)localStorage.setItem(SHOPPING_SIGNED_OUT_KEY,user);
+ const clearing=clearAccountView();
+ const {error}=await db.auth.signOut({scope:"local"});
+ if(error&&localStorage.getItem(SHOPPING_SIGNED_OUT_KEY)===user)localStorage.removeItem(SHOPPING_AUTH_KEY);
+ await clearing;
+ shoppingTabs?.postMessage({signedOut:user});
 }
 function updateAuthMode(){
  const signingUp=state.authMode==="signup";
@@ -1580,7 +1658,7 @@ async function drainLoungeReplies(){
     else if(data?.skipped==="daily_limit")failure="This message is saved. The household’s AI allowance has been reached.";
     else if(data?.skipped==="failed"||data?.replies_added===0)failure="This message is saved. The characters couldn’t reply.";
     else if(["pending","busy","cooldown"].includes(data?.skipped)||
-        (["FunctionsFetchError","FunctionsRelayError"].includes(error?.name)&&transientErrors++<3)){
+        ((["FunctionsFetchError","FunctionsRelayError"].includes(error?.name)||[429,500,502,503,504].includes(error?.context?.status))&&transientErrors++<3)){
      if(!navigator.onLine)break;
      await new Promise(resolve=>setTimeout(resolve,retryDelay));
      retryDelay=Math.min(retryDelay+1000,5000);
@@ -1710,8 +1788,25 @@ function wire(){
  $("#createHousehold").onclick=createHome;$("#joinHousehold").onclick=joinHome;$("#signOutSetup").onclick=signOut;$("#signOutButton").onclick=()=>{ $("#settingsDialog").close();signOut();};
  $("#newItem").addEventListener("focus",()=>setEditing(true));
  $("#newItem").addEventListener("blur",()=>setEditing(false));
- $("#addForm").onsubmit=async e=>{e.preventDefault();const input=$("#newItem"),name=input.value.trim();if(!name)return;if(state.items.some(x=>x.name.toLowerCase()===name.toLowerCase()))return toast("That item is already on your list.");const category=await categoryForNewItem(name);const {data,error}=await db.from("shopping_items").insert({household_id:state.householdId,list_id:state.currentListId,name,quantity:1,is_bought:false,category,created_by:state.user.id,updated_by:state.user.id}).select("*").single();if(error){toast("Couldn't add item: "+error.message);}else{if(!state.items.some(item=>item.id===data.id)){state.items.push(data);state.items.sort((a,b)=>new Date(a.created_at)-new Date(b.created_at));renderItems();}input.value="";toast(`Added to ${currentList()?.name||"your list"}.`);}};
- $("#clearBought").onclick=async()=>{const bought=state.items.filter(x=>x.is_bought);if(!bought.length)return toast("No bought items to clear.");const button=$("#clearBought");button.disabled=true;const {error}=await db.from("shopping_items").delete().eq("household_id",state.householdId).eq("list_id",state.currentListId).eq("is_bought",true);button.disabled=false;if(error){toast("Couldn't clear bought items: "+error.message);return;}const removedIds=new Set(bought.map(x=>x.id));state.items=state.items.filter(x=>!removedIds.has(x.id));renderItems();toast(`Cleared ${bought.length} bought item${bought.length===1?"":"s"}.`);};
+ $("#addForm").onsubmit=async e=>{
+  e.preventDefault();
+  const form=e.currentTarget,input=$("#newItem"),name=input.value.trim(),list=currentList();
+  if(!name||!list||form.dataset.saving)return;
+  if(state.items.some(item=>normalizeItemName(item.name)===normalizeItemName(name)))return toast("That item is already on your list.");
+  const button=e.submitter||$("#addForm button[type=submit]");
+  form.dataset.saving="true";
+  if(button)button.disabled=true;
+  try{
+   if(await saveShoppingChange(list.id,[{kind:"add",item:crypto.randomUUID(),patch:{name:name.slice(0,80),quantity:1,category:categoryForNewItem(name,list.id)}}])){
+    if(input.value.trim()===name)input.value="";
+   }
+  }finally{delete form.dataset.saving;if(button)button.disabled=false;}
+ };
+ $("#clearBought").onclick=async()=>{
+  const list=currentList(),bought=state.items.filter(item=>item.is_bought);
+  if(!list||!bought.length)return;
+  await saveShoppingChange(list.id,bought.map(item=>({kind:"clear",item:item.id,patch:{}})));
+ };
  $("#settingsButton").onclick=()=>$("#settingsDialog").showModal();
  $("#clearLoungeButton").onclick=()=>$("#clearLoungeConfirmDialog").showModal();
  $("#closeClearLoungeConfirm").onclick=()=>$("#clearLoungeConfirmDialog").close();
@@ -1770,7 +1865,24 @@ function wire(){
  $("#deleteMealDialog").addEventListener("cancel",event=>{if($("#confirmDeleteMeal").disabled)event.preventDefault();});
 
  $("#likeListButton").onclick=approveList;$("#dismissApproval").onclick=dismissIncomingShare;
- $("#shareButton").onclick=()=>{if(approvalListActive()&&approvalScreenActive())$("#shareDialog").showModal();};$("#confirmShare").onclick=async e=>{e.preventDefault();$("#shareDialog").close();if(!approvalListActive()||!approvalScreenActive())return toast("Approval is available on the main Shopping List only for now.");if(!state.partner||state.partner.user_id===state.user.id)return toast("Your partner hasn't joined yet.");if(!state.listStatus)return toast("Sharing status is still loading. Please try again.");const version=state.listStatus.list_version;const {error}=await db.from("shopping_list_shares").insert({household_id:state.householdId,list_version:version,sender_id:state.user.id,recipient_id:state.partner.user_id});if(error){toast("Couldn\'t share: "+error.message);return;}const notify=await db.from("share_events").insert({household_id:state.householdId,sender_id:state.user.id,recipient_id:state.partner.user_id});if(notify.error)console.warn(notify.error);await refreshListStatus();toast(`Shared ${currentList()?.name||"list"} with ${state.partner.display_name}.`);};
+ $("#shareButton").onclick=()=>{
+  if(!approvalListActive()||!approvalScreenActive())return;
+  const list=currentList();
+  shareDialogList=list.id;
+  $("#shareMessage").textContent="Share "+list.name+" with "+(state.partner?.display_name||"your partner")+" for approval?";
+  $("#shareDialog").showModal();
+ };
+ $("#confirmShare").onclick=async e=>{
+  e.preventDefault();
+  const list=currentList(),recipient=state.partner?.user_id,version=state.listStatus?.list_version;
+  if(list?.id!==shareDialogList||!list?.is_shared||!recipient||version===undefined||state.listHasPendingEdits){
+   $("#shareDialog").close();return;
+  }
+  const button=e.currentTarget;busy(button,true,"Saving…");
+  try{
+   if(await saveShoppingChange(list.id,[{kind:"share",patch:{recipient,version}}]))$("#shareDialog").close();
+  }finally{busy(button,false);}
+ };
  $("#settingsDialog").addEventListener("click",e=>{if(e.target===$("#settingsDialog"))$("#settingsDialog").close();});$("#shareDialog").addEventListener("click",e=>{if(e.target===$("#shareDialog"))$("#shareDialog").close();});
  $("#copyInviteCode").onclick=async()=>{const code=state.household?.invite_code;if(!code)return toast("Invite code isn't available yet.");try{await navigator.clipboard.writeText(code);$("#inviteStatus").textContent="Invitation code copied.";toast("Invite code copied.");}catch(e){$("#inviteStatus").textContent="Please copy the code manually."; }};
  $("#shareInvite").onclick=async()=>{const code=state.household?.invite_code;if(!code)return toast("Invite code isn't available yet.");const text=`Join my Luke & Beth shopping list! Open https://stankie1989.github.io/luke-beth-shopping-list/ and enter this invitation code: ${code}`;if(navigator.share){try{await navigator.share({title:"Luke & Beth’s Shopping List",text});}catch(e){if(e.name!=="AbortError")toast("Couldn't open sharing.");}}else{try{await navigator.clipboard.writeText(text);toast("Invitation copied — paste it into a message to Beth.");}catch(e){$("#inviteStatus").textContent=text;}}};
@@ -1816,16 +1928,63 @@ function wire(){
   if(tab==="menu"){if(!state.menuStart)state.menuStart=localISO(mondayOf(civilToday()));loadMenu();loadMenuFavourites();}
  });
 }
-function refreshAfterReconnect(){
- if(!state.householdId||!navigator.onLine)return;
- void refreshCurrentList();void refreshListStatus();
- if(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden"))void loadMenu();
- if(!$("#loungePanel").classList.contains("hidden"))openLounge();else void drainLoungeReplies();
+function refreshAfterReconnect({wake=false}={}){
+ if(!state.user||!navigator.onLine)return;
+ const ctx=shoppingContext;
+ if(!activeShopping(ctx)||!state.channel){void enter().catch(error=>msg("#authMessage",error.message,true));return;}
+ queueShoppingSync(ctx,state.lists.map(list=>list.id),wake);
+ void refreshShoppingDirectory(ctx);
+ if(wake||!state.homeConnected){
+  if(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden"))void loadMenu();
+  if(!$("#loungePanel").classList.contains("hidden"))openLounge();else void drainLoungeReplies();
+ }
 }
-async function init(){state.menuStart=localISO(mondayOf(civilToday()));theme();wire();handleCalendarReturn();setInterval(()=>{if(state.items.length)renderItems();updateDashboardDateTime();},60*1000);setInterval(()=>{if(document.visibilityState==="visible"&&state.user&&!state.homeConnected&&navigator.onLine)refreshAfterReconnect();},30000);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshAfterReconnect();});window.addEventListener("online",refreshAfterReconnect);window.addEventListener("offline",()=>{$("#syncLabel").textContent="Offline";state.homeConnected=false;if(loungeReplyQueue)renderLoungeReplyProgress(loungeReplyQueue);});const {data:{session}}=await db.auth.getSession();if(session?.user){state.user=session.user;try{await enter();}catch(e){loggedOut();msg("#authMessage",e.message,true);}}else loggedOut();db.auth.onAuthStateChange(async(_,session)=>{if(session?.user&&!state.user){state.user=session.user;try{await enter();}catch(e){msg("#authMessage",e.message,true);}}});if("serviceWorker"in navigator&&location.protocol.startsWith("http")){
-  let refreshing=false;
-  navigator.serviceWorker.addEventListener("controllerchange",()=>{if(!refreshing){refreshing=true;location.reload();}});
-  navigator.serviceWorker.register("./sw.js?v=2.0.5",{updateViaCache:"none"}).then(reg=>{
+async function init(){
+ state.menuStart=localISO(mondayOf(civilToday()));theme();wire();handleCalendarReturn();
+ setInterval(()=>{if(state.items.length)renderItems();updateDashboardDateTime();},60000);
+ setInterval(()=>{if(document.visibilityState==="visible")refreshAfterReconnect();},45000);
+ document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshAfterReconnect({wake:true});});
+ window.addEventListener("online",()=>refreshAfterReconnect({wake:true}));
+ window.addEventListener("offline",()=>{state.homeConnected=false;reportShoppingSync();if(loungeReplyQueue)renderLoungeReplyProgress(loungeReplyQueue);});
+ db.auth.onAuthStateChange((event,session)=>{
+  if(event==="INITIAL_SESSION")return;
+  setTimeout(async()=>{
+   const user=session?.user;
+   if(!user){
+    if(event==="SIGNED_OUT"&&state.user)await clearAccountView();
+    return;
+   }
+   if(localStorage.getItem(SHOPPING_SIGNED_OUT_KEY)===user.id)return;
+   if(state.user?.id===user.id)return;
+   if(state.user)await clearAccountView();
+   state.user=user;
+   try{await enter();}catch(error){msg("#authMessage",error.message,true);}
+  },0);
+ });
+ void (async()=>{
+  const cached=cachedSessionUser();
+  if(cached&&!state.user){
+   state.user=cached;
+   void enter().catch(error=>msg("#authMessage",error.message,true));
+  }
+  const {data,error}=await db.auth.getSession();
+  const user=data?.session?.user;
+  if(user&&localStorage.getItem(SHOPPING_SIGNED_OUT_KEY)===user.id){loggedOut();return;}
+  if(user&&state.user?.id!==user.id){
+   if(state.user)await clearAccountView();
+   state.user=user;
+   await enter();
+  }else if(!user&&!error&&state.user?.id===cached?.id){
+   if(state.user)await clearAccountView();else loggedOut();
+  }else if(!state.user)loggedOut();
+ })().catch(error=>msg("#authMessage",error.message,true));
+ if("serviceWorker"in navigator&&location.protocol.startsWith("http")){
+  let refreshing=false,controlled=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange",()=>{
+   if(!controlled){controlled=!!navigator.serviceWorker.controller;return;}
+   if(!refreshing){refreshing=true;location.reload();}
+  });
+  navigator.serviceWorker.register("./sw.js?v=2.1.0",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();

@@ -1,0 +1,115 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { ids,createDatabase,asUser,snapshot,apply } = require("./support/database.cjs");
+const { luke,beth,outsider,home,main,second,milk,apples }=ids;
+const operation=(kind,item,patch)=>({id:randomUUID(),kind,item,patch});
+
+test("legacy data, activity and writes survive the additive migration",async t=>{
+ const db=await createDatabase();t.after(()=>db.close());
+ const baseline=await snapshot(db,luke,main);
+ assert.equal(baseline.items.length,3);
+ assert.equal(baseline.share,null);
+ assert.equal((await db.query("select count(*)::int as n from shopping_list_approvals")).rows[0].n,1);
+ await asUser(db,luke,"update shopping_items set is_bought=true, updated_by=$1 where id=$2",[luke,milk]);
+ const next=await snapshot(db,beth,main);
+ assert.equal(next.items.find(i=>i.id===milk).is_bought,true);
+ assert.equal(next.activity[0].event_type,"bought");
+ assert.ok(BigInt(next.revision)>BigInt(baseline.revision));
+});
+
+test("lost confirmation, partial retry, two devices and delete conflicts",async t=>{
+ const db=await createDatabase();t.after(()=>db.close());
+ const tick=operation("patch",milk,{is_bought:true});
+ const quantity=operation("patch",milk,{quantity_delta:1});
+ assert.equal(await apply(db,luke,main,tick),"applied");
+ assert.deepEqual((await snapshot(db,luke,main,[tick.id,quantity.id])).confirmed,[tick.id]);
+ await Promise.all([apply(db,luke,main,quantity),apply(db,beth,main,operation("patch",milk,{category:"Dairy & Eggs",remember:true}))]);
+ assert.equal(await apply(db,luke,main,quantity),"applied");
+ await apply(db,beth,main,operation("patch",milk,{is_bought:false}));
+ await apply(db,luke,main,operation("patch",milk,{is_bought:true}));
+ const item=(await snapshot(db,beth,main)).items.find(row=>row.id===milk);
+ assert.equal(item.quantity,2);
+ assert.equal(item.category,"Dairy & Eggs");
+ assert.equal(item.is_bought,true);
+ await apply(db,beth,main,operation("delete",apples));
+ const removed=operation("patch",apples,{quantity_delta:1});
+ assert.equal(await apply(db,luke,main,removed),"removed");
+ assert.equal((await snapshot(db,luke,main,[removed.id])).conflicts[removed.id],"removed");
+ const itemId=randomUUID();
+ const add=operation("add",itemId,{name:"Tea",quantity:1,category:"Other"});
+ assert.equal(await apply(db,luke,main,add),"applied");
+ assert.equal(await apply(db,luke,main,add),"applied");
+ assert.equal(await apply(db,beth,main,operation("add",randomUUID(),{name:" tea ",quantity:1})),"duplicate");
+ assert.equal((await snapshot(db,luke,main)).items.filter(i=>i.name==="Tea").length,1);
+ await assert.rejects(apply(db,luke,main,{...add,patch:{name:"different"}}),{code:"22023"});
+});
+
+test("sharing is list-specific, sender-safe, revocable and dismissible",async t=>{
+ const db=await createDatabase();t.after(()=>db.close());
+ const share=()=>operation("share",null,{recipient:beth,version:"0"});
+ const a=share(),b=share();
+ await apply(db,luke,main,a);
+ await apply(db,luke,second,b);
+ assert.equal((await snapshot(db,beth,main)).share.recipient_id,beth);
+ assert.equal((await snapshot(db,luke,main)).share.sender_id,luke);
+ await assert.rejects(apply(db,luke,main,operation("approve",null,{share:a.id})),{code:"42501"});
+ await assert.rejects(apply(db,beth,second,operation("approve",null,{share:a.id})),{code:"42501"});
+ await apply(db,beth,main,operation("approve",null,{share:a.id}));
+ assert.ok((await snapshot(db,luke,main)).share.approved_at);
+ assert.equal((await snapshot(db,luke,second)).share.approved_at,null);
+ await apply(db,beth,second,operation("dismiss",null,{share:b.id}));
+ assert.ok((await snapshot(db,beth,second)).share.dismissed_at);
+ assert.equal((await snapshot(db,luke,second)).share.dismissed_at,null);
+ const fresh=share();
+ await apply(db,luke,second,fresh);
+ assert.equal((await snapshot(db,beth,second)).share.id,fresh.id);
+ assert.equal((await snapshot(db,beth,second)).share.dismissed_at,null);
+ await apply(db,beth,second,operation("add",randomUUID(),{name:"Fruit",quantity:1}));
+ assert.equal(await apply(db,beth,second,operation("approve",null,{share:fresh.id})),"share_changed");
+ const first=await snapshot(db,luke,main);
+ assert.equal(first.version,"0");
+ assert.ok(first.share.approved_at);
+ await asUser(db,luke,"update shopping_lists set is_shared=false where id=$1",[second]);
+ assert.equal(await snapshot(db,beth,second),null);
+ assert.equal((await snapshot(db,luke,second)).share,null);
+ await asUser(db,luke,"update shopping_lists set is_shared=true where id=$1",[second]);
+ assert.equal((await snapshot(db,beth,second)).share,null);
+ const self=operation("share",null,{recipient:luke,version:(await snapshot(db,luke,second)).version});
+ await assert.rejects(apply(db,luke,second,self),{code:"42501"});
+});
+
+test("authentication, household/list boundaries and privacy are enforced by PostgreSQL",async t=>{
+ const db=await createDatabase();t.after(()=>db.close());
+ await assert.rejects(snapshot(db,null,main),{code:"42501"});
+ assert.equal(await snapshot(db,outsider,main),null);
+ assert.equal(await snapshot(db,beth,ids.private),null);
+ assert.equal(await snapshot(db,beth,main,[],ids.other),null);
+ assert.equal(await snapshot(db,beth,main,[],home,luke),null);
+ await assert.rejects(apply(db,beth,main,operation("delete",milk),home,luke),{code:"42501"});
+ await assert.rejects(apply(db,beth,ids.private,operation("add",randomUUID(),{name:"secret"})),{code:"42501"});
+ await assert.rejects(asUser(db,beth,"select * from shopping_sync_private.receipts"),{code:"42501"});
+ await assert.rejects(asUser(db,beth,"update shopping_items set household_id=$2,updated_by=$3 where id=$1",[milk,ids.other,beth]),{code:"22023"});
+ const privateItem=randomUUID();
+ await apply(db,luke,ids.private,operation("add",privateItem,{name:"secret"}));
+ await apply(db,luke,ids.private,operation("patch",privateItem,{category:"Other",remember:true}));
+ assert.deepEqual((await asUser(db,beth,"select normalized_item_name from household_item_category_rules")).rows,[]);
+ assert.deepEqual((await asUser(db,beth,"select list_id from shopping_list_sync_state where list_id=$1",[ids.private])).rows,[]);
+});
+
+test("category changes are atomic and deleting a list with items still cascades",async t=>{
+ const db=await createDatabase();t.after(()=>db.close());
+ await asUser(db,luke,"insert into household_categories(household_id,name,created_by) values ($1,'Pantry',$2)",[home,luke]);
+ const item=randomUUID();
+ await apply(db,luke,second,operation("add",item,{name:"Rice",category:"Pantry"}));
+ await apply(db,luke,second,operation("patch",item,{category:"Pantry",remember:true}));
+ const manage=(user,newName)=>asUser(db,user,"select shopping_manage_category($1,$2,'Pantry',$3)",[user,home,newName]);
+ await assert.rejects(manage(outsider,"Dry Goods"),{code:"42501"});
+ await manage(beth,"Dry Goods");
+ assert.equal((await snapshot(db,beth,second)).items[0].category,"Dry Goods");
+ assert.equal((await asUser(db,beth,"select category from household_item_category_rules")).rows[0].category,"Dry Goods");
+ await asUser(db,luke,"select shopping_manage_category($1,$2,'Dry Goods',null)",[luke,home]);
+ assert.equal((await snapshot(db,beth,second)).items[0].category,"Other");
+ await asUser(db,luke,"delete from shopping_lists where id=$1",[second]);
+ assert.equal(await snapshot(db,beth,second),null);
+});
