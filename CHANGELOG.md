@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1
+
+- Sort favourite meals A–Z in the Favourites list and the meal picker, regardless of capitalisation.
+
 ## 2.1.0
 
 - Device-persistent shopping snapshots, a retry queue with server receipts, field-level conflict handling and account isolation.

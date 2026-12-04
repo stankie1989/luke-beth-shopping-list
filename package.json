@@ -1,6 +1,6 @@
 {
   "name": "luke-beth-shopping-list",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "scripts": {
     "test": "node --test tests/*.test.cjs",

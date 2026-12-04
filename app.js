@@ -153,6 +153,10 @@ function autoFavouriteCategory(f){const text=normaliseMealText([f.name,...(f.ing
  if(/quick|toastie|sandwich|wrap|omelette|jacket potato/.test(text))return "Quick meals";
  return "Other";
 }
+const favouriteNameOrder=new Intl.Collator("en-GB",{sensitivity:"base"});
+function compareFavouriteNames(a,b){
+ return favouriteNameOrder.compare(a.name,b.name)||String(a.id).localeCompare(String(b.id),"en-GB");
+}
 function favouriteCategory(f){return f.category||autoFavouriteCategory(f);}
 async function loadFavouriteCategories(){
  const {data,error}=await db.from("household_meal_categories").select("*").eq("household_id",state.householdId).order("name");
@@ -519,7 +523,7 @@ async function showFavouritePicker(date,type){
  state.pendingMealDate=date;state.pendingMealType=type;
  const host=$("#dayFavouriteList");host.innerHTML="";
  if(!state.menuFavourites.length){const empty=document.createElement("p");empty.className="list-picker-intro";empty.textContent="No favourite meals saved yet. Save a meal as a favourite when adding a meal.";host.append(empty);}
- state.menuFavourites.forEach(f=>{
+ [...state.menuFavourites].sort(compareFavouriteNames).forEach(f=>{
   const row=document.createElement("button");row.type="button";row.className="day-favourite-row";
   const icon=document.createElement("span");icon.className="day-favourite-icon";setMealArt(icon,f.image_key);
   const info=document.createElement("span");info.className="day-favourite-info";
@@ -636,7 +640,7 @@ function renderFavouritesList(){
  const filtered=state.menuFavourites.filter(f=>{const cat=favouriteCategory(f);const text=normaliseMealText([f.name,...(f.ingredients||[]).map(x=>x.name)].join(" "));return (!q||text.includes(q))&&(category==="all"||cat===category);});
  if(!state.menuFavourites.length){host.textContent="No favourite meals saved yet. Save a meal as a favourite when adding a meal.";return;}
  if(!filtered.length){host.textContent="No favourites match that search. Try another meal name, ingredient or category.";return;}
- filtered.forEach(f=>{const row=document.createElement("div");row.className="favourite-row";const icon=document.createElement("span");setMealArt(icon,f.image_key);const content=document.createElement("div");content.className="favourite-row-content";const name=document.createElement("strong");name.textContent=f.name;const detail=document.createElement("small");detail.textContent=`${(f.ingredients||[]).length} ingredients`;content.append(name,detail);
+ filtered.sort(compareFavouriteNames).forEach(f=>{const row=document.createElement("div");row.className="favourite-row";const icon=document.createElement("span");setMealArt(icon,f.image_key);const content=document.createElement("div");content.className="favourite-row-content";const name=document.createElement("strong");name.textContent=f.name;const detail=document.createElement("small");detail.textContent=`${(f.ingredients||[]).length} ingredients`;content.append(name,detail);
  const categorySelect=document.createElement("select");categorySelect.className="favourite-category-select";categorySelect.setAttribute("aria-label",`Category for ${f.name}`);favouriteCategories.forEach(c=>{const o=document.createElement("option");o.value=c;o.textContent=c;o.selected=c===favouriteCategory(f);categorySelect.append(o);});categorySelect.onchange=()=>saveFavouriteCategory(f,categorySelect.value===autoFavouriteCategory(f)?null:categorySelect.value);
  const actions=document.createElement("div");actions.className="favourite-actions";
  const details=recipeDetails(f);
@@ -1984,7 +1988,7 @@ async function init(){
    if(!controlled){controlled=!!navigator.serviceWorker.controller;return;}
    if(!refreshing){refreshing=true;location.reload();}
   });
-  navigator.serviceWorker.register("./sw.js?v=2.1.0",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("./sw.js?v=2.1.1",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();

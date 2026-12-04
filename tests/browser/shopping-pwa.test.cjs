@@ -316,6 +316,6 @@ test("sharing, dismissal across reloads, account isolation, and update prompt", 
  await luke.page.locator("#updateBanner").waitFor();
  await luke.page.locator("#applyUpdate").click();
  await luke.page.locator("#authPanel").waitFor({state:"hidden"});
- assert.equal(await luke.page.locator('meta[name="application-version"]').getAttribute("content"),"2.1.0");
+ assert.equal(await luke.page.locator('meta[name="application-version"]').getAttribute("content"),"2.1.1");
  assert.deepEqual(h.controls.errors,[]);
 });
