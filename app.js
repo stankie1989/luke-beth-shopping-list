@@ -797,9 +797,12 @@ async function openMealFinder(){
  $("#mealFinderDialog").showModal();
 }
 
+let submittingMealIngredients=false;
 async function addMealIngredients(entry){
+ if(submittingMealIngredients)return;
  const ingredients=entry.ingredients||[];if(!ingredients.length)return toast("No ingredients saved for this meal yet.");
  const {data:lists,error}=await db.from("shopping_lists").select("*").eq("household_id",state.householdId).order("created_at");
+ if(submittingMealIngredients)return;
  if(error||!lists?.length)return toast("Couldn't load your shopping lists.");
   const servings=entry.servings||recipeDetails(entry)?.servings;
  state.pendingMealIngredients={...entry,servings};state.selectedShoppingListId=lists.some(list=>list.id===state.currentListId)?state.currentListId:lists[0].id;
@@ -811,11 +814,14 @@ async function addMealIngredients(entry){
 }
 async function confirmMealIngredients(){
  const entry=state.pendingMealIngredients,targetId=state.selectedShoppingListId,button=$('#confirmListPicker');
- if(!entry||!targetId||button.disabled)return;
+ if(submittingMealIngredients||!entry||!targetId||button.disabled)return;
  const servings=$('#ingredientServings');
  if(entry.servings&&!servings.reportValidity())return;
  const items=shoppingIngredients(entry.ingredients,entry.servings,Number(servings.value));
  if(!items.length||items.length>100||items.some(item=>item.name.length>240))return toast('Review the ingredient lines before adding them.');
+ const controls=$('#shoppingListPickerDialog').querySelectorAll('.shopping-list-choice, #ingredientServings, #closeListPicker, #cancelListPicker');
+ submittingMealIngredients=true;
+ controls.forEach(control=>{control.disabled=true;});
  busy(button,true,'Adding…');
  try{
   const payload=[];
@@ -826,7 +832,11 @@ async function confirmMealIngredients(){
   if(targetId===state.currentListId)await refreshCurrentList();
   toast(data?data+' ingredient'+(data===1?'':'s')+' added.':'These ingredients are already on that list.');
  }catch{toast("Couldn't add ingredients. Check the connection and try again.");}
- finally{busy(button,false);}
+ finally{
+  submittingMealIngredients=false;
+  controls.forEach(control=>{control.disabled=false;});
+  busy(button,false);
+ }
 }
 
 const DEFAULT_SHOP_CATEGORIES=["Fruit & Veg","Meat & Fish","Dairy & Eggs","Bakery","Frozen","Tins & Dry Goods","Drinks","Snacks","Household","Other"];
@@ -1858,6 +1868,7 @@ function wire(){
  $("#useMealIcon").onclick=()=>{rememberMealIcon(state.selectedMealImage);updateSelectedMealArt();$("#mealIconPickerDialog").close();};
  $("#mealIconSearch").addEventListener("input",renderMealIconPicker);
  $("#mealIconMore").onclick=()=>{state.mealIconsExpanded=!state.mealIconsExpanded;renderMealIconPicker();};$("#closeMealDialog").onclick=()=>$("#mealDialog").close();$("#cancelMeal").onclick=()=>$("#mealDialog").close();$("#closeFavourites").onclick=()=>$("#favouritesDialog").close();
+ $("#shoppingListPickerDialog").addEventListener("cancel",event=>{if(submittingMealIngredients)event.preventDefault();});
  $("#closeListPicker").onclick=()=>$("#shoppingListPickerDialog").close();$("#cancelListPicker").onclick=()=>$("#shoppingListPickerDialog").close();$("#confirmListPicker").onclick=confirmMealIngredients; $("#closeDatePicker").onclick=()=>{if(!plannerPicker?.saving)$("#datePickerDialog").close();};
  $("#datePickerDialog").addEventListener("cancel",event=>{if(plannerPicker?.saving)event.preventDefault();});
  $("#datePickerDialog").addEventListener("close",()=>{if(!$("#datePickerDialog").open){++plannerRead;plannerPicker=null;}});
@@ -1988,7 +1999,7 @@ async function init(){
    if(!controlled){controlled=!!navigator.serviceWorker.controller;return;}
    if(!refreshing){refreshing=true;location.reload();}
   });
-  navigator.serviceWorker.register("./sw.js?v=2.1.1",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("./sw.js?v=2.1.2",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();

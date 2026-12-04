@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.2
+
+- Prevent overlapping submissions when adding meal ingredients to shopping.
+
 ## 2.1.1
 
 - Sort favourite meals A–Z in the Favourites list and the meal picker, regardless of capitalisation.
