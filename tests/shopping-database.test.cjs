@@ -113,3 +113,28 @@ test("category changes are atomic and deleting a list with items still cascades"
  await asUser(db,luke,"delete from shopping_lists where id=$1",[second]);
  assert.equal(await snapshot(db,beth,second),null);
 });
+test("shared store layouts enforce household scope and reject stale or archived writes",async()=>{
+ const db=await createDatabase();
+ try{
+  const insert="insert into household_store_layouts(household_id,name,category_order) values ($1,$2,$3) returning *";
+  const {rows:[store]}=await asUser(db,ids.luke,insert,[ids.home,"Local shop",["Bakery","Dairy & Eggs"]]);
+  assert.equal((await asUser(db,ids.beth,"select name from household_store_layouts")).rows[0].name,"Local shop");
+  assert.equal((await asUser(db,ids.outsider,"select * from household_store_layouts")).rows.length,0);
+  await assert.rejects(asUser(db,null,"select * from household_store_layouts"),{code:"42501"});
+  await assert.rejects(asUser(db,ids.outsider,insert,[ids.home,"Other shop",[]]),{code:"42501"});
+  await assert.rejects(asUser(db,ids.beth,insert,[ids.home,"LOCAL SHOP",[]]),{code:"23505"});
+  const edited=await asUser(db,ids.beth,"update household_store_layouts set name='Town shop' where id=$1 and revision=$2 returning revision",[store.id,store.revision]);
+  assert.equal(edited.rows[0].revision,2);
+  const stale=await asUser(db,ids.luke,"update household_store_layouts set name='Old edit' where id=$1 and revision=1 returning id",[store.id]);
+  assert.equal(stale.rows.length,0);
+  await db.query("insert into household_categories(household_id,name,created_by) values ($1,'Seasonal',$2)",[ids.home,ids.luke]);
+  await asUser(db,ids.beth,"update household_store_layouts set category_order=array['Bakery','Seasonal'] where id=$1",[store.id]);
+  await asUser(db,ids.luke,"select shopping_manage_category($1,$2,'Seasonal','Seasonal offers')",[ids.luke,ids.home]);
+  assert.deepEqual((await asUser(db,ids.beth,"select category_order from household_store_layouts where id=$1",[store.id])).rows[0].category_order,["Bakery","Seasonal offers"]);
+  await asUser(db,ids.luke,"select shopping_manage_category($1,$2,'Seasonal offers',null)",[ids.luke,ids.home]);
+  assert.deepEqual((await asUser(db,ids.beth,"select category_order from household_store_layouts where id=$1",[store.id])).rows[0].category_order,["Bakery"]);
+  const archived=await asUser(db,ids.luke,"update household_store_layouts set archived=true where id=$1 returning archived",[store.id]);
+  assert.equal(archived.rows[0].archived,true);
+  assert.equal((await asUser(db,ids.beth,"update household_store_layouts set archived=false where id=$1 returning id",[store.id])).rows.length,0);
+ }finally{await db.close();}
+});

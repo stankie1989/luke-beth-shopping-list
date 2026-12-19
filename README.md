@@ -1,10 +1,10 @@
-# Luke & Beth Shopping List 2.1.3
+# Luke & Beth Shopping List 2.1.4
 
 A mobile-first household PWA with Supabase Auth, Postgres, Realtime and Edge Functions. [Open the app on GitHub Pages](https://stankie1989.github.io/luke-beth-shopping-list/).
 
 ## Shopping offline
 
-Under Settings → Stores, add a store and use the up and down buttons to arrange its categories. Select the store in Shopping Mode to remember that order on this device. Choose Default order to return to the usual display. Store profiles and the selection are saved in the account's local IndexedDB record and do not follow other devices. New categories are appended to the saved order. Renaming or deleting a category in this app updates the local orders.
+Under Settings → Stores, add a store and use the up and down buttons to arrange its categories. The layout is shared with your household. Existing device layouts are imported the first time each phone connects after updating. If a store name already exists in the household, the shared copy takes precedence. After that, cached layouts are available offline and editing shared layouts requires connectivity. Shopping Mode remembers the selected store on each device. Choose Default order to return to the usual display. New categories are appended, while renames and deletions update shared layouts.
 
 Load your lists online at least once on each phone. The app and previously loaded lists then work offline in the same browser or installed PWA. Ticks, unticks, additions, deletions, quantity changes and item category changes are saved to IndexedDB before they appear as saved. Reopen the app with a usable connection and leave it open until the pending count clears. An offline restart uses the existing session and that account's saved data.
 

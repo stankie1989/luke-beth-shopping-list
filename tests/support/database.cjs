@@ -30,6 +30,7 @@ async function createDatabase(){
  await db.query("insert into shopping_list_shares(household_id,list_version,sender_id,recipient_id) values ($1,1,$2,$3)",[ids.home,ids.luke,ids.beth]);
  await db.query("insert into shopping_list_approvals(household_id,list_version,user_id) values ($1,1,$2)",[ids.home,ids.beth]);
  await db.exec(readFileSync(migration,"utf8"));
+ await db.exec(readFileSync(path.join(path.dirname(migration),"20261219140601_household_store_layouts.sql"),"utf8"));
  return db;
 }
 

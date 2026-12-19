@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.4
+
+- Share store layouts across phones in the same household and keep the active store selection on each device.
+
 ## 2.1.3
 
 - Add local store profiles with editable category orders and a Shopping Mode store selector.

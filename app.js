@@ -857,6 +857,78 @@ async function persistStores(){
  try{await shoppingSync.saveStores(ctx.user,ctx.household,structuredClone(storePrefs));return true;}
  catch(error){toast("Couldn't save store settings on this device.");return false;}
 }
+const storeColumns="id,name,category_order,revision,archived";
+const storeNameKey=name=>name.trim().toLowerCase();
+function sharedStore(row){
+ return {id:row.id,name:row.name,order:row.category_order,revision:row.revision};
+}
+async function refreshStoreLayouts(ctx=shoppingContext){
+ if(!activeShopping(ctx)||!navigator.onLine||ctx.storeWrite)return;
+ const request=ctx.storeRequest=(ctx.storeRequest||0)+1;
+ const current=()=>activeShopping(ctx)&&request===ctx.storeRequest&&!ctx.storeWrite;
+ const read=()=>shoppingRequest(signal=>db.from("household_store_layouts").select(storeColumns)
+  .eq("household_id",ctx.household).order("name").abortSignal(signal));
+ let result=await read();
+ if(!current()||result.error)return;
+ let selected=storePrefs.selected;
+ if(!storePrefs.shared){
+  const legacy=storePrefs.stores;
+  const known=new Set(result.data.map(row=>storeNameKey(row.name)));
+  const imports=legacy.filter(store=>!known.has(storeNameKey(store.name))&&!result.data.some(row=>row.id===store.id))
+   .map(store=>({id:store.id,household_id:ctx.household,name:store.name,category_order:store.order}));
+  if(imports.length){
+   const upload=await shoppingRequest(signal=>db.from("household_store_layouts").upsert(imports,{
+    onConflict:"household_id,name_key",ignoreDuplicates:true
+   }).abortSignal(signal));
+   if(!current()||upload.error)return;
+   result=await read();
+   if(!current()||result.error)return;
+  }
+  const oldName=legacy.find(store=>store.id===storePrefs.selected)?.name;
+  const match=oldName&&result.data.find(row=>!row.archived&&storeNameKey(row.name)===storeNameKey(oldName));
+  selected=match?.id||storePrefs.selected;
+ }else selected=storePrefs.selected;
+ const active=result.data.filter(row=>!row.archived);
+ const prefs={shared:true,stores:active.map(sharedStore),selected:active.some(row=>row.id===selected)?selected:""};
+ if(JSON.stringify(storePrefs)===JSON.stringify(prefs))return;
+ storePrefs=prefs;
+ void persistStores();
+ renderItems();
+ if($("#storesDialog").open&&!$("#storeOverview").classList.contains("hidden"))renderStoreOptions();
+}
+async function saveSharedStore(store,patch){
+ const ctx=shoppingContext;
+ if(!activeShopping(ctx)||ctx.storeWrite)return null;
+ if(!navigator.onLine||!storePrefs.shared){
+  msg("#storeStatus","Connect to the internet to change shared stores.",true);
+  return null;
+ }
+ ctx.storeWrite=true;
+ ctx.storeRequest=(ctx.storeRequest||0)+1;
+ try{
+  const {data,error}=await shoppingRequest(signal=>{
+   const table=db.from("household_store_layouts");
+   const write=store?table.update(patch).eq("household_id",ctx.household).eq("id",store.id).eq("revision",store.revision)
+    :table.insert({id:crypto.randomUUID(),household_id:ctx.household,...patch});
+   return write.select(storeColumns).maybeSingle().abortSignal(signal);
+  });
+  if(!activeShopping(ctx))return null;
+  if(error||!data){
+   msg("#storeStatus",error?.code==="23505"?"That store name is already in use.":!error?"This layout changed on another phone. Reopen it and try again.":"Couldn’t confirm the change. Check your connection and reopen the layout.",true);
+   return null;
+  }
+  const entry=sharedStore(data);
+  storePrefs.stores=storePrefs.stores.filter(item=>item.id!==entry.id);
+  if(!data.archived)storePrefs.stores.push(entry);
+  else if(storePrefs.selected===entry.id)storePrefs.selected="";
+  void persistStores();
+  renderItems();
+  return entry;
+ }finally{
+  ctx.storeWrite=false;
+  void refreshStoreLayouts(ctx);
+ }
+}
 function renderStoreSelect(){
  const name=selectedStore()?.name||"Default order";
  if($("#activeStoreName").textContent===name&&$("#shoppingModeStore").hasAttribute("aria-label"))return;
@@ -876,7 +948,7 @@ function showStorePanel(panel,title){
  $("#storesTitle").focus({preventScroll:true});
 }
 
-function showStoreOptions(picking=false){
+function renderStoreOptions(picking=$("#storesTitle").textContent==="Choose a store"){
  const host=$("#storeOptions"),empty=!storePrefs.stores.length;
  host.replaceChildren();
  $("#storesHint").textContent=picking?"":empty?"Add a store to arrange categories in the order you shop.":"Choose a store to change its category order.";
@@ -910,7 +982,10 @@ function showStoreOptions(picking=false){
   }
   copy.append(name,detail);button.append(copy,icon);host.append(button);
  }
- host.scrollTop=0;
+}
+function showStoreOptions(picking=false){
+ renderStoreOptions(picking);
+ $("#storeOptions").scrollTop=0;
  showStorePanel("storeOverview",picking?"Choose a store":"Stores");
 }
 
@@ -934,13 +1009,11 @@ function renderStoreEditor(store){
     button.disabled=target<0||target>=order.length;
     button.setAttribute("aria-label","Move "+cat+" "+direction);
     button.onclick=async()=>{
-     const previous=store.order,next=[...order];
+     const next=[...order];
      [next[index],next[target]]=[next[target],next[index]];
-     store.order=next;
-     const saved=await persistStores();
-     if(!storePrefs.stores.includes(store))return;
-     if(!saved){store.order=previous;return msg("#storeStatus","Couldn’t save the category order.",true);}
-     renderItems();
+     const saved=await saveSharedStore(store,{category_order:next});
+     if(!saved)return;
+     store=saved;
      if(!row.isConnected||!$("#storesDialog").open||$("#storeEditor").classList.contains("hidden"))return;
      drawOrder();
      const pair=list.children[target]?.querySelectorAll("button");
@@ -968,41 +1041,30 @@ function showStoreForm(store){
  $("#addStoreForm").onsubmit=async e=>{
   e.preventDefault();
   const name=input.value.trim(),scope=storeScope;
-  if(!name||storePrefs.stores.some(s=>s!==store&&s.name.toLowerCase()===name.toLowerCase())){
+  if(!name||storePrefs.stores.some(s=>s.id!==store?.id&&storeNameKey(s.name)===storeNameKey(name))){
    msg("#storeStatus","Enter a unique store name.",true);input.focus();return;
   }
-  const previous=store?.name,entry=store||{id:crypto.randomUUID(),order:[...SHOP_CATEGORIES]};
-  entry.name=name;
-  if(!store)storePrefs.stores.push(entry);
-  const saved=await persistStores();
-  if(scope!==storeScope)return;
-  if(!saved){
-   if(store)entry.name=previous;
-   else storePrefs.stores=storePrefs.stores.filter(s=>s!==entry);
-   return msg("#storeStatus","Couldn’t save this store.",true);
-  }
-  renderStoreSelect();
+  const entry=await saveSharedStore(store,store?{name}:{name,category_order:[...SHOP_CATEGORIES]});
+  if(scope!==storeScope||!entry)return;
   if($("#storesDialog").open&&!$("#addStoreForm").classList.contains("hidden"))renderStoreEditor(entry);
  };
  remove.onclick=async()=>{
   if(!store||!confirm("Delete this store order?"))return;
-  const previous=storePrefs,scope=storeScope;
-  storePrefs={stores:previous.stores.filter(s=>s!==store),selected:previous.selected===store.id?"":previous.selected};
-  const saved=await persistStores();
-  if(scope!==storeScope)return;
-  if(!saved){storePrefs=previous;return msg("#storeStatus","Couldn’t delete this store.",true);}
+  const saved=await saveSharedStore(store,{archived:true});
+  if(!saved)return;
   if($("#storesDialog").open)showStoreOptions();
   renderItems();
  };
  input.focus();
 }
 function updateStoreCategory(oldName,newName){
+ if(storePrefs.shared){void refreshStoreLayouts();return;}
  for(const store of storePrefs.stores)store.order=[...new Set((store.order||[]).flatMap(c=>c===oldName?(newName?[newName]:[]):[c]))];
  void persistStores();
 }
 function initialiseStores(){
- $("#openStores").onclick=()=>{$("#settingsDialog").close();showStoreOptions();};
- $("#shoppingModeStore").onclick=()=>showStoreOptions(true);
+ $("#openStores").onclick=()=>{$("#settingsDialog").close();showStoreOptions();void refreshStoreLayouts();};
+ $("#shoppingModeStore").onclick=()=>{showStoreOptions(true);void refreshStoreLayouts();};
  $("#closeStores").onclick=()=>$("#storesDialog").close();
  $("#newStore").onclick=()=>showStoreForm();
  $("#manageStores").onclick=()=>showStoreOptions();
@@ -1531,6 +1593,9 @@ function subscribe(){
  .on("postgres_changes",{event:"*",schema:"public",table:"household_item_category_rules",filter:"household_id=eq."+household},()=>{
   if(current())void loadHouseholdCategories();
  })
+ .on("postgres_changes",{event:"*",schema:"public",table:"household_store_layouts",filter:"household_id=eq."+household},()=>{
+  if(current())void refreshStoreLayouts(ctx);
+ })
  .on("postgres_changes",{event:"*",schema:"public",table:"menu_entries",filter:"household_id=eq."+household},()=>{
   if(current()&&(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden")))void loadMenu();
  });
@@ -1543,6 +1608,7 @@ function subscribe(){
    void setEditing(false);
    queueShoppingSync(ctx,state.lists.map(list=>list.id),true);
    void refreshShoppingDirectory(ctx);
+   void refreshStoreLayouts(ctx);
    void drainLoungeReplies();
   }
  });
@@ -2122,6 +2188,7 @@ function refreshAfterReconnect({wake=false}={}){
  if(!activeShopping(ctx)||!state.channel){void enter().catch(error=>msg("#authMessage",error.message,true));return;}
  queueShoppingSync(ctx,state.lists.map(list=>list.id),wake);
  void refreshShoppingDirectory(ctx);
+ void refreshStoreLayouts(ctx);
  if(wake||!state.homeConnected){
   if(!$("#menuPanel").classList.contains("hidden")||!$("#dashboardPanel").classList.contains("hidden"))void loadMenu();
   if(!$("#loungePanel").classList.contains("hidden"))openLounge();else void drainLoungeReplies();
@@ -2172,7 +2239,7 @@ async function init(){
    if(!controlled){controlled=!!navigator.serviceWorker.controller;return;}
    if(!refreshing){refreshing=true;location.reload();}
   });
-  navigator.serviceWorker.register("./sw.js?v=2.1.3",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("./sw.js?v=2.1.4",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();

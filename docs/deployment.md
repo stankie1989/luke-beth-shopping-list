@@ -1,5 +1,9 @@
 # Deploy and roll back 2.1.0
 
+## Shared store layouts in 2.1.4
+
+Apply [the store layout migration](../supabase/migrations/20261219140601_household_store_layouts.sql) to the Shopping List project before publishing the frontend. Verify household row access and the Realtime publication. If the frontend needs to roll back, revert the 2.1.4 release and leave the new table in place to preserve layouts for phones still using 2.1.4.
+
 ## Deployment
 
 1. Preserve the production Git commit and a Git bundle. Export the live public schema and deployed Edge Functions to private storage. The 2.0.5 baseline is `3658743cf9002c89068d4228c0d6f558b9a76ab4`. Its deployed functions were `lounge-ai` 31 and `google-calendar-oauth` 5.

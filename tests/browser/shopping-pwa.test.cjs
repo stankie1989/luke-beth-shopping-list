@@ -118,7 +118,26 @@ async function createHarness(t){
      }
      return await response(value);
     }
-    if(["household_members","households","shopping_lists","household_categories","household_item_category_rules"].includes(endpoint)){
+    if(endpoint==="household_store_layouts"&&req.method()!=="GET"){
+     const body=req.postDataJSON();
+     if(req.method()==="POST"){
+      const rows=[];
+      for(const entry of Array.isArray(body)?body:[body]){
+       const conflict=remote.searchParams.has("on_conflict")?" on conflict (household_id,name_key) do nothing":"";
+       const result=await asUser(db,who,"insert into household_store_layouts(id,household_id,name,category_order) values ($1,$2,$3,$4)"+conflict+" returning *",
+        [entry.id,entry.household_id,entry.name,entry.category_order]);
+       rows.push(...result.rows);
+       for(const row of result.rows)emit(endpoint,row,"INSERT");
+      }
+      return await response(rows,201);
+     }
+     const filters=["household_id","id","revision"].map(key=>remote.searchParams.get(key).slice(3));
+     const result=await asUser(db,who,"update household_store_layouts set name=coalesce($4,name),category_order=coalesce($5,category_order),archived=coalesce($6,archived) where household_id=$1 and id=$2 and revision=$3 returning *",
+      [...filters,body.name??null,body.category_order??null,body.archived??null]);
+     for(const row of result.rows)emit(endpoint,row);
+     return await response(result.rows);
+    }
+    if(["household_members","households","shopping_lists","household_categories","household_item_category_rules","household_store_layouts"].includes(endpoint)){
      const filters=[],values=[];
      for(const key of ["id","user_id","household_id"]){
       const value=remote.searchParams.get(key);
@@ -198,11 +217,23 @@ async function checkStoreLayout(page){
  assert.deepEqual(issues,[]);
 }
 
-test("store orders switch and survive an offline mobile restart without crossing accounts",{timeout:120000},async t=>{
+test("household store orders sync between phones and survive an offline mobile restart",{timeout:120000},async t=>{
  const h=await createHarness(t);
  let luke=await h.device("luke",ids.luke);
  await h.signIn(luke,"luke");
  let page=luke.page;
+ await page.evaluate(async()=>{
+  await shoppingSync.saveStores(shoppingContext.user,shoppingContext.household,{
+   stores:[{id:crypto.randomUUID(),name:"Saved before update",order:["Bakery","Dairy & Eggs"]}],selected:""
+  });
+ });
+ await page.reload();
+ await page.locator("#items .item").first().waitFor();
+ const beth=await h.device("beth",ids.beth);
+ await h.signIn(beth,"beth");
+ await beth.page.locator("#shoppingModeButton").click();
+ await beth.page.locator("#shoppingModeStore").click();
+ await beth.page.locator("#storeOptions button").filter({hasText:"Saved before update"}).waitFor();
  const click=selector=>page.locator(selector).click();
  const option=name=>page.locator("#storeOptions button").filter({hasText:name});
  const pick=async name=>{
@@ -245,6 +276,8 @@ test("store orders switch and survive an offline mobile restart without crossing
  assert.deepEqual(await headings(),[]);
  await pick("Town centre");
  assert.deepEqual((await headings()).slice(0,2),["Bakery","Dairy & Eggs"]);
+ await beth.page.locator("#storeOptions button").filter({hasText:"Town centre"}).click();
+ await beth.page.locator("#shoppingModeItems h3").first().filter({hasText:"Bakery"}).waitFor();
  await checkStoreLayout(page);
  await h.offline(luke,true);
  await page.locator("#shoppingModeItems .item").filter({hasText:"Bread"}).locator("input").click();
@@ -262,6 +295,8 @@ test("store orders switch and survive an offline mobile restart without crossing
  await pick("Default order");
  assert.deepEqual(await headings(),[]);
  assert.ok(await page.locator("#shoppingModeItems .item").filter({hasText:"Bread"}).locator("input").isChecked());
+ await h.offline(luke,false);
+ await status(page,"All changes synchronised|Live sync connected");
  await click("#shoppingModeStore");
  await click("#manageStores");
  await option("First shop").click();
@@ -287,12 +322,7 @@ test("store orders switch and survive an offline mobile restart without crossing
  assert.equal(await option("W".repeat(60)).count(),0);
  await click("#closeStores");
  assert.equal(await page.locator("#activeStoreName").textContent(),"Default order");
- const beth=await h.device("beth",ids.beth);
- await h.signIn(beth,"beth");
- await beth.page.locator("#shoppingModeButton").click();
- await beth.page.locator("#shoppingModeStore").click();
- assert.equal(await beth.page.locator("#storeOptions button").count(),1);
- await h.offline(luke,false);
+ assert.equal(await beth.page.locator("#activeStoreName").textContent(),"Town centre");
  await status(page,"All changes synchronised|Live sync connected");
  await expectTick(page,"Bread",true);
  assert.deepEqual(h.controls.errors,[]);
@@ -434,6 +464,6 @@ test("sharing, dismissal across reloads, account isolation, and update prompt", 
  await luke.page.locator("#updateBanner").waitFor();
  await luke.page.locator("#applyUpdate").click();
  await luke.page.locator("#authPanel").waitFor({state:"hidden"});
- assert.equal(await luke.page.locator('meta[name="application-version"]').getAttribute("content"),"2.1.3");
+ assert.equal(await luke.page.locator('meta[name="application-version"]').getAttribute("content"),"2.1.4");
  assert.deepEqual(h.controls.errors,[]);
 });
