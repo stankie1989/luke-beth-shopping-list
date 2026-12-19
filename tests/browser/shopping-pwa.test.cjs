@@ -181,6 +181,39 @@ async function status(page,pattern){
  }
 }
 const row=(page,name)=>page.locator("#items .item").filter({has:page.locator(".item-name").filter({hasText:name})});
+test("store orders switch and survive an offline mobile restart without crossing accounts",{timeout:120000},async t=>{
+ const h=await createHarness(t);
+ let luke=await h.device("luke",ids.luke);
+ await h.signIn(luke,"luke");
+ let page=luke.page;
+ await page.locator("#settingsButton").click();
+ await page.locator("#openStores").click();
+ for(const name of ["First shop","Second shop"]){
+  await page.locator("#storeName").fill(name);
+  await page.locator("#addStoreForm button").click();
+  await page.locator("#editStore option").filter({hasText:name}).waitFor({state:"attached"});
+ }
+ await page.getByRole("button",{name:"Move Bakery up"}).click();
+ if(process.env.SHOPPING_STORE_SCREENSHOT)await page.screenshot({path:process.env.SHOPPING_STORE_SCREENSHOT});
+ await page.locator("#closeStores").click();
+ await page.locator('.nav-item[data-tab="list"]').click();
+ await page.locator("#shoppingModeButton").click();
+ await page.locator("#shoppingModeStore").selectOption({label:"Second shop"});
+ await page.locator("#shoppingModeItems .item").first().locator("input").check();
+ await h.offline(luke,true);
+ await luke.context.close();
+ luke=await h.device("luke",ids.luke);page=luke.page;
+ await page.goto(h.url);
+ await page.locator("#shoppingModeButton").click();
+ assert.equal(await page.locator("#shoppingModeStore option:checked").textContent(),"Second shop");
+ await page.locator("#shoppingModeStore").selectOption({label:"First shop"});
+ await page.locator("#shoppingModeStore").selectOption({label:"Default order"});
+ const beth=await h.device("beth",ids.beth);
+ await h.signIn(beth,"beth");
+ await beth.page.locator("#shoppingModeButton").click();
+ assert.equal(await beth.page.locator("#shoppingModeStore option").count(),1);
+ await h.offline(luke,false);
+});
 async function expectTick(page,name,bought){
  const item=page.locator("#items .item").filter({hasText:name});
  await item.locator("input[type=checkbox]").waitFor({state:"attached"});
@@ -220,8 +253,10 @@ test("mobile PWA survives offline refresh and profile restart and replays after 
  assert.equal(await page.getByRole("button",{name:"Delete Bread"}).count(),0);
  const beth=await h.device("beth",ids.beth);
  await h.signIn(beth,"beth");
- await beth.page.getByRole("checkbox",{name:"Mark Milk as bought"}).check();
- await beth.page.getByRole("checkbox",{name:"Mark Milk as not bought"}).uncheck();
+ await beth.page.getByRole("checkbox",{name:"Mark Milk as bought"}).click();
+ await expectTick(beth.page,"Milk",true);
+ await beth.page.getByRole("checkbox",{name:"Mark Milk as not bought"}).click();
+ await expectTick(beth.page,"Milk",false);
  await status(beth.page,"All changes synchronised|Live sync connected");
  await beth.page.locator("#items .item").filter({hasText:"Milk"}).getByRole("button",{name:"+",exact:true}).click();
  await status(beth.page,"All changes synchronised|Live sync connected");
@@ -316,6 +351,6 @@ test("sharing, dismissal across reloads, account isolation, and update prompt", 
  await luke.page.locator("#updateBanner").waitFor();
  await luke.page.locator("#applyUpdate").click();
  await luke.page.locator("#authPanel").waitFor({state:"hidden"});
- assert.equal(await luke.page.locator('meta[name="application-version"]').getAttribute("content"),"2.1.2");
+ assert.equal(await luke.page.locator('meta[name="application-version"]').getAttribute("content"),"2.1.3");
  assert.deepEqual(h.controls.errors,[]);
 });

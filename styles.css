@@ -1006,3 +1006,12 @@ main > .list-status-card + .share-button{
 .live-status:has([data-tone="offline"]) > i { background: #8a95a6; }
 #shoppingModeSync { margin-inline-start: auto; text-align: end; }
 .list-share-notifications { display: grid; gap: .5rem; justify-items: start; }
+.store-mode-label,.store-name-form,.store-category-order li{display:flex;align-items:center;gap:.5rem}
+.store-mode-label{margin:.75rem 0}
+.store-mode-label select,.store-name-form input,.store-category-order li span{flex:1;min-width:0}
+#storesDialog select,#shoppingModeStore,#storesDialog input{max-width:100%;padding:.55rem;border-radius:.6rem}
+.store-name-form{margin:.75rem 0}
+.store-category-order{padding-left:1.5rem}
+.store-category-order li{display:list-item;padding:.3rem 0}
+.store-category-order li span{display:inline-block;width:55%;vertical-align:middle}
+.store-category-order button{min-width:2.5rem;min-height:2.5rem;margin-left:.25rem}

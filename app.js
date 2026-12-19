@@ -840,6 +840,71 @@ async function confirmMealIngredients(){
 }
 
 const DEFAULT_SHOP_CATEGORIES=["Fruit & Veg","Meat & Fish","Dairy & Eggs","Bakery","Frozen","Tins & Dry Goods","Drinks","Snacks","Household","Other"];
+let storePrefs={stores:[],selected:""},storeScope="";
+function restoreStores(user,household,record){
+ const scope=user+":"+household;
+ if(storeScope===scope)return;
+ storeScope=scope;
+ storePrefs=structuredClone(record?.storePreferences?.[household]||{stores:[],selected:""});
+}
+function orderedStoreCategories(order,categories){
+ return shoppingCore.orderedStoreCategories(order,categories);
+}
+function selectedStore(){return storePrefs.stores.find(store=>store.id===storePrefs.selected);}
+async function persistStores(){
+ const ctx=shoppingContext;
+ if(!activeShopping(ctx)||storeScope!==ctx.user+":"+ctx.household)return false;
+ try{await shoppingSync.saveStores(ctx.user,ctx.household,structuredClone(storePrefs));return true;}
+ catch(error){toast("Couldn't save store settings on this device.");return false;}
+}
+function renderStoreSelect(){
+ const select=$("#shoppingModeStore");if(!select)return;
+ select.replaceChildren(new Option("Default order",""),...storePrefs.stores.map(s=>new Option(s.name,s.id)));
+ select.value=selectedStore()?.id||"";
+}
+function renderStoreEditor(id){
+ const select=$("#editStore"),host=$("#storeEditor");
+ select.replaceChildren(...storePrefs.stores.map(s=>new Option(s.name,s.id)));
+ if(storePrefs.stores.some(s=>s.id===id))select.value=id;
+ const store=storePrefs.stores.find(s=>s.id===select.value);
+ host.replaceChildren();select.disabled=!store;
+ if(!store)return;
+ const form=document.createElement("form"),name=document.createElement("input"),save=document.createElement("button");
+ name.value=store.name;name.maxLength=60;name.required=true;name.setAttribute("aria-label","Store name");
+ save.textContent="Save name";save.className="secondary-button";form.className="store-name-form";form.append(name,save);
+ form.onsubmit=async e=>{e.preventDefault();const next=name.value.trim();if(!next||storePrefs.stores.some(s=>s!==store&&s.name.toLowerCase()===next.toLowerCase()))return msg("#storeStatus","Enter a unique store name.",true);store.name=next;if(await persistStores()){renderStoreEditor(store.id);renderStoreSelect();}};
+ host.append(form);
+ const order=orderedStoreCategories(store.order,SHOP_CATEGORIES);
+ const list=document.createElement("ol");list.className="store-category-order";
+ order.forEach((cat,index)=>{
+  const row=document.createElement("li"),label=document.createElement("span");label.textContent=cat;row.append(label);
+  for(const [delta,symbol,direction] of [[-1,"↑","up"],[1,"↓","down"]]){
+   const button=document.createElement("button");button.type="button";button.textContent=symbol;button.disabled=index+delta<0||index+delta>=order.length;
+   button.setAttribute("aria-label","Move "+cat+" "+direction);
+   button.onclick=async()=>{const next=[...order];[next[index],next[index+delta]]=[next[index+delta],next[index]];store.order=next;if(await persistStores()){renderStoreEditor(store.id);renderItems();const buttons=[...$("#storeEditor").querySelectorAll("button")];buttons.find(b=>b.getAttribute("aria-label")==="Move "+cat+" "+direction)?.focus();}};
+   row.append(button);
+  }list.append(row);
+ });host.append(list);
+ const remove=document.createElement("button");remove.type="button";remove.className="secondary-button";remove.textContent="Delete store";
+ remove.onclick=async()=>{if(!confirm("Delete this store order?"))return;storePrefs.stores=storePrefs.stores.filter(s=>s!==store);if(storePrefs.selected===store.id)storePrefs.selected="";if(await persistStores()){renderStoreEditor();renderStoreSelect();renderItems();}};
+ host.append(remove);
+}
+function updateStoreCategory(oldName,newName){
+ for(const store of storePrefs.stores)store.order=[...new Set((store.order||[]).flatMap(c=>c===oldName?(newName?[newName]:[]):[c]))];
+ void persistStores();
+}
+function initialiseStores(){
+ $("#openStores").onclick=()=>{$("#settingsDialog").close();renderStoreEditor(storePrefs.selected);$("#storeStatus").textContent="";$("#storesDialog").showModal();};
+ $("#closeStores").onclick=()=>$("#storesDialog").close();
+ $("#editStore").onchange=e=>renderStoreEditor(e.target.value);
+ $("#addStoreForm").onsubmit=async e=>{
+  e.preventDefault();const name=$("#storeName").value.trim();
+  if(!name||storePrefs.stores.some(s=>s.name.toLowerCase()===name.toLowerCase()))return msg("#storeStatus","Enter a unique store name.",true);
+  const store={id:crypto.randomUUID(),name,order:[...SHOP_CATEGORIES]};storePrefs.stores.push(store);
+  if(await persistStores()){$("#storeName").value="";renderStoreEditor(store.id);renderStoreSelect();$("#storeStatus").textContent="Store saved.";}
+ };
+ $("#shoppingModeStore").onchange=async e=>{storePrefs.selected=e.target.value;if(await persistStores())renderItems();};
+}
 let SHOP_CATEGORIES=[...DEFAULT_SHOP_CATEGORIES],learnedCategoryRules=[];
 const CATEGORY_KEY="lb-show-shopping-categories";
 state.showShoppingCategories=localStorage.getItem(CATEGORY_KEY)==="true";
@@ -989,6 +1054,7 @@ async function renameCategory(e){
  if(!activeShopping(ctx))return;
  if(error)return toast("Couldn't rename category: "+error.message);
  SHOP_CATEGORIES=SHOP_CATEGORIES.map(x=>x===old?next:x);learnedCategoryRules=learnedCategoryRules.map(x=>x.category===old?{...x,category:next}:x);
+ updateStoreCategory(old,next);
  await saveShoppingHome(ctx);
  if(!activeShopping(ctx))return;
  queueShoppingSync(ctx,state.lists.map(list=>list.id));
@@ -1001,6 +1067,7 @@ async function deleteCategory(name){
  if(!activeShopping(ctx))return;
  if(error)return toast("Couldn't delete category: "+error.message);
  SHOP_CATEGORIES=SHOP_CATEGORIES.filter(x=>x!==name);learnedCategoryRules=learnedCategoryRules.filter(x=>x.category!==name);
+ updateStoreCategory(name,null);
  await saveShoppingHome(ctx);
  if(!activeShopping(ctx))return;
  queueShoppingSync(ctx,state.lists.map(list=>list.id));
@@ -1192,9 +1259,11 @@ function renderItems(){
   });
  }else ordered.forEach(item=>host.append(buildItemRow(item)));
  if(modeHost){
-  if(state.showShoppingCategories){
-   SHOP_CATEGORIES.forEach(cat=>{
-    const items=ordered.filter(x=>(x.category||guessShoppingCategory(x.name))===cat);
+  renderStoreSelect();
+  const store=selectedStore();
+  if(state.showShoppingCategories||store){
+   orderedStoreCategories(store?.order,SHOP_CATEGORIES).forEach(cat=>{
+    const items=state.items.filter(x=>(x.category||guessShoppingCategory(x.name))===cat);
     if(!items.length)return;
     const section=document.createElement("section");section.className="shopping-category-section";
     const heading=document.createElement("h3");heading.className="shopping-category-heading";heading.textContent=cat;heading.style.setProperty("--category-accent",categoryAccentColor(cat));
@@ -1202,7 +1271,7 @@ function renderItems(){
     items.forEach(item=>rows.append(buildItemRow(item,true)));
     section.append(heading,rows);modeHost.append(section);
    });
-  }else ordered.forEach(item=>modeHost.append(buildItemRow(item,true)));
+  }else state.items.forEach(item=>modeHost.append(buildItemRow(item,true)));
  }
  const left=state.items.filter(x=>!x.is_bought).length;if($("#dashboardPanel")&&!$("#dashboardPanel").classList.contains("hidden"))renderDashboard();$("#remainingCount").textContent=`${left} item${left===1?"":"s"} remaining`;
  if($("#shoppingModeCount")){$("#shoppingModeCount").textContent=`${left} item${left===1?"":"s"} to buy` ;$("#shoppingModeRemaining").textContent=`${left} remaining`;}
@@ -1456,6 +1525,7 @@ async function clearAccountView(){
  state.calendar={connected:false,loading:false,loaded:false,shifts:[],email:null,error:null};
  state.weather={loading:false,loaded:false,data:null,error:null,shiftId:null};
  SHOP_CATEGORIES=[...DEFAULT_SHOP_CATEGORIES];learnedCategoryRules=[];
+ storeScope="";storePrefs={stores:[],selected:""};
  editingShoppingItem=null;deletingShoppingItem=null;categoryEditingItem=null;
  ++mealFinderRequest;mealFinderController?.abort();
  document.querySelectorAll("dialog[open]").forEach(dialog=>dialog.close());
@@ -1999,7 +2069,7 @@ async function init(){
    if(!controlled){controlled=!!navigator.serviceWorker.controller;return;}
    if(!refreshing){refreshing=true;location.reload();}
   });
-  navigator.serviceWorker.register("./sw.js?v=2.1.2",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("./sw.js?v=2.1.3",{updateViaCache:"none"}).then(reg=>{
    const showUpdate=worker=>{if(!worker)return;waitingWorker=worker;$("#updateBanner").hidden=false;$("#applyUpdate").disabled=false;$("#applyUpdate").textContent="Update now";};
    const inspectRegistration=()=>{if(reg.waiting&&navigator.serviceWorker.controller)showUpdate(reg.waiting);};
    inspectRegistration();
@@ -2020,4 +2090,5 @@ async function init(){
   }).catch(error=>console.warn("App update check failed",error));
  }
 }
+initialiseStores();
 init();

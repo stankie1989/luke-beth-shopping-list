@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.3
+
+- Add local store profiles with editable category orders and a Shopping Mode store selector.
+
 ## 2.1.2
 
 - Prevent overlapping submissions when adding meal ingredients to shopping.

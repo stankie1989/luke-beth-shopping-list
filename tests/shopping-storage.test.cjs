@@ -9,6 +9,15 @@ const snapshot=(revision,items,confirmed=[])=>({revision,version:revision,items,
 const scope=(record,list="shopping")=>shoppingSync.listState(record,"home",list);
 const projected=record=>shoppingSync.project(scope(record),"luke","home","shopping");
 
+test("store orders persist only for the account and household",async()=>{
+ await shoppingSync.saveHome("store-owner",home);
+ const prefs={stores:[{id:"a",name:"First",order:["Bakery","Other"]},{id:"b",name:"Second",order:["Other","Bakery"]}],selected:"b"};
+ await shoppingSync.saveStores("store-owner","home",prefs);
+ assert.deepEqual((await shoppingSync.account("store-owner")).storePreferences.home,prefs);
+ assert.equal((await shoppingSync.account("other-owner")).storePreferences,undefined);
+ await assert.rejects(shoppingSync.saveStores("store-owner","another-home",prefs));
+});
+
 test("IDB persists queued changes, overlays stale data and never reapplies a confirmed delta",async()=>{
  await shoppingSync.saveHome("luke",home);
  await shoppingSync.accept("luke","home","shopping",snapshot("1",[item]),[]);

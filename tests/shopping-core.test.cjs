@@ -16,3 +16,7 @@ test("recipe servings scale and Lounge history deduplicates without reordering",
  const predecessor={id:1,created_at:"2026-11-29T12:00:00.000100Z"};
  assert.deepEqual(shoppingCore.mergeMessages([message],[message,predecessor]),[predecessor,message]);
 });
+test("store category order drops removed categories and appends new ones",()=>{
+ assert.deepEqual(shoppingCore.orderedStoreCategories(["Bakery","Removed","Bakery","Other"],["Other","Bakery","New"]),["Bakery","Other","New"]);
+ assert.deepEqual(shoppingCore.orderedStoreCategories(null,["Other","Bakery"]),["Other","Bakery"]);
+});

@@ -7,12 +7,12 @@
   <meta name="apple-mobile-web-app-title" content="Luke & Beth">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#090d20">
-  <meta name="application-version" content="2.1.2">
+  <meta name="application-version" content="2.1.3">
   <meta name="description" content="Luke and Beth's shared shopping list">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.1.2">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.1.3">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-  <link rel="stylesheet" href="./styles.css?v=2.1.2">
+  <link rel="stylesheet" href="./styles.css?v=2.1.3">
   <title>Luke & Beth — Shopping List</title>
 </head>
 <body>
@@ -130,6 +130,7 @@
       </section>
 
       <section id="shoppingModeScreen" class="shopping-mode-screen hidden" aria-label="Shopping mode">
+        <label class="store-mode-label" for="shoppingModeStore">Store <select id="shoppingModeStore"></select></label>
         <header class="shopping-mode-header"><div><span class="shopping-mode-icon">🛒</span><h2>Shopping Mode</h2></div><button id="exitShoppingMode" class="shopping-mode-close" type="button" aria-label="Exit shopping mode">×</button></header>
         <p class="shopping-mode-subtitle">Your shopping list, nice and simple</p>
         <div class="shopping-mode-progress"><span>🛒</span><strong id="shoppingModeCount">0 items to buy</strong><small id="shoppingModeSync" role="status" data-tone="waiting">Connecting…</small></div>
@@ -219,7 +220,7 @@
         <section class="more-section"><h3>Beth's pickup colours</h3><p class="more-description">Choose when the finish-time badges change from green to amber and from amber to red.</p><div class="pickup-colour-settings"><label for="pickupGreenUntil">Green until</label><input id="pickupGreenUntil" type="time" value="16:00"><label for="pickupAmberUntil">Amber until</label><input id="pickupAmberUntil" type="time" value="18:00"></div><p class="more-description">Finishes before the first time are green. Finishes up to and including the second time are amber. Later finishes are red.</p><p id="pickupColourStatus" class="more-description" role="status">Default times: 16:00 and 18:00.</p><button id="resetPickupColours" class="secondary-button compact" type="button">Reset default times</button></section>
         <section class="more-section"><h3>Personal settings</h3><p class="more-description">Your theme preference only affects this device.</p><label for="moreThemeSelect">My theme</label>
           <select id="moreThemeSelect"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow device</option></select><button id="moreSignOut" class="text-button" type="button">Sign out</button></section>
-        <p class="app-version">Luke & Beth's Shopping List · Version 2.1.2</p>
+        <p class="app-version">Luke & Beth's Shopping List · Version 2.1.3</p>
       </section>
 
       <section id="listStatusCard" class="list-status-card status-neutral" aria-live="polite">
@@ -269,9 +270,18 @@
   <p id="deleteItemMessage" class="more-description"></p>
   <div class="dialog-actions"><button type="button" class="secondary-button" id="cancelDeleteItem">Keep item</button><button type="button" class="danger-button" id="confirmDeleteItem">Delete item</button></div>
 </dialog>
+<dialog id="storesDialog" class="app-dialog">
+ <div class="dialog-heading"><h2>Stores</h2><button type="button" class="dialog-close" id="closeStores" aria-label="Close stores">×</button></div>
+ <p class="more-description">Store orders are saved for this account on this device only.</p>
+ <form id="addStoreForm" class="add-category-form"><label for="storeName">Store name</label><input id="storeName" required maxlength="60"><button class="primary-button">Add store</button></form>
+ <label for="editStore">Edit store</label><select id="editStore"></select>
+ <div id="storeEditor"></div>
+ <p id="storeStatus" role="status"></p>
+</dialog>
 <dialog id="settingsDialog" class="modal">
     <form method="dialog" class="modal-card">
       <div class="modal-title"><h2>Personal settings</h2><button class="icon-button close" aria-label="Close">×</button></div>
+      <button type="button" class="secondary-button" id="openStores">Stores</button>
       <p id="accountLabel" class="modal-note">Signed in</p>
       <button class="text-button" id="signOutButton" type="button">Sign out</button>
       <div class="lounge-settings-block"><h3>Household Lounge</h3><p class="modal-note">Clear the shared conversation for both household members. This cannot be undone.</p><button class="danger-button" id="clearLoungeButton" type="button">Clear Lounge chat</button></div>
@@ -442,9 +452,9 @@
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="./vendor/supabase-2.119.2.js"></script>
-  <script src="./shopping-core.js?v=2.1.2"></script>
-  <script src="./shopping-sync.js?v=2.1.2"></script>
-  <script src="./shopping-app.js?v=2.1.2"></script>
-  <script src="./app.js?v=2.1.2"></script>
+  <script src="./shopping-core.js?v=2.1.3"></script>
+  <script src="./shopping-sync.js?v=2.1.3"></script>
+  <script src="./shopping-app.js?v=2.1.3"></script>
+  <script src="./app.js?v=2.1.3"></script>
 </body>
 </html>

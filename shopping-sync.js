@@ -127,5 +127,9 @@
    itemChanges:scoped.pending.some(op=>["add","delete","clear","patch"].includes(op.kind))};
  }
 
- globalThis.shoppingSync={account,saveHome,selectList,listState,enqueue,accept,claimNotice,project};
+ function saveStores(user,household,stores){return account(user,record=>{
+  if(record.home?.household.id!==household)throw new Error("Household unavailable");
+  (record.storePreferences??={})[household]=stores;
+ });}
+ globalThis.shoppingSync={account,saveHome,selectList,listState,enqueue,accept,claimNotice,project,saveStores};
 })();

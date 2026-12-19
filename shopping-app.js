@@ -80,6 +80,7 @@ function renderSharingNotifications(){
 }
 function applyShoppingHome(ctx,home,{choose=false}={}){
  if(!activeShopping(ctx))return;
+ restoreStores(ctx.user,ctx.household,ctx.record);
  state.lists=home.lists;
  state.members=home.members;
  state.member=home.members.find(member=>member.user_id===ctx.user)||state.member;

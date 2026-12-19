@@ -124,5 +124,8 @@
   return x.localeCompare(y);
  }
  const mergeMessages=(previous,incoming)=>[...new Map([...previous,...incoming].map(row=>[String(row.id),row])).values()].sort(orderMessages);
- globalThis.shoppingCore={ukToday,civilToday,key,measure,parseIngredients,uniqueIngredients,scaledQuantity,shoppingIngredients,safeURL,importRecipe,mergeMessages};
+ function orderedStoreCategories(order,categories){
+  return [...new Set([...(order||[]).filter(name=>categories.includes(name)),...categories])];
+ }
+ globalThis.shoppingCore={ukToday,civilToday,key,measure,parseIngredients,uniqueIngredients,scaledQuantity,shoppingIngredients,safeURL,importRecipe,mergeMessages,orderedStoreCategories};
 })();
