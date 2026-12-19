@@ -1,4 +1,4 @@
-# Luke & Beth Shopping List 2.1.0
+# Luke & Beth Shopping List 2.1.3
 
 A mobile-first household PWA with Supabase Auth, Postgres, Realtime and Edge Functions. [Open the app on GitHub Pages](https://stankie1989.github.io/luke-beth-shopping-list/).
 
