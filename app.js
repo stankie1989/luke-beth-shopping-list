@@ -858,52 +858,155 @@ async function persistStores(){
  catch(error){toast("Couldn't save store settings on this device.");return false;}
 }
 function renderStoreSelect(){
- const select=$("#shoppingModeStore");if(!select)return;
- select.replaceChildren(new Option("Default order",""),...storePrefs.stores.map(s=>new Option(s.name,s.id)));
- select.value=selectedStore()?.id||"";
+ const name=selectedStore()?.name||"Default order";
+ if($("#activeStoreName").textContent===name&&$("#shoppingModeStore").hasAttribute("aria-label"))return;
+ $("#activeStoreName").textContent=name;
+ $("#shoppingModeStore").setAttribute("aria-label","Choose store. Current order: "+name);
 }
-function renderStoreEditor(id){
- const select=$("#editStore"),host=$("#storeEditor");
- select.replaceChildren(...storePrefs.stores.map(s=>new Option(s.name,s.id)));
- if(storePrefs.stores.some(s=>s.id===id))select.value=id;
- const store=storePrefs.stores.find(s=>s.id===select.value);
- host.replaceChildren();select.disabled=!store;
- if(!store)return;
- const form=document.createElement("form"),name=document.createElement("input"),save=document.createElement("button");
- name.value=store.name;name.maxLength=60;name.required=true;name.setAttribute("aria-label","Store name");
- save.textContent="Save name";save.className="secondary-button";form.className="store-name-form";form.append(name,save);
- form.onsubmit=async e=>{e.preventDefault();const next=name.value.trim();if(!next||storePrefs.stores.some(s=>s!==store&&s.name.toLowerCase()===next.toLowerCase()))return msg("#storeStatus","Enter a unique store name.",true);store.name=next;if(await persistStores()){renderStoreEditor(store.id);renderStoreSelect();}};
- host.append(form);
- const order=orderedStoreCategories(store.order,SHOP_CATEGORIES);
- const list=document.createElement("ol");list.className="store-category-order";
- order.forEach((cat,index)=>{
-  const row=document.createElement("li"),label=document.createElement("span");label.textContent=cat;row.append(label);
-  for(const [delta,symbol,direction] of [[-1,"↑","up"],[1,"↓","down"]]){
-   const button=document.createElement("button");button.type="button";button.textContent=symbol;button.disabled=index+delta<0||index+delta>=order.length;
-   button.setAttribute("aria-label","Move "+cat+" "+direction);
-   button.onclick=async()=>{const next=[...order];[next[index],next[index+delta]]=[next[index+delta],next[index]];store.order=next;if(await persistStores()){renderStoreEditor(store.id);renderItems();const buttons=[...$("#storeEditor").querySelectorAll("button")];buttons.find(b=>b.getAttribute("aria-label")==="Move "+cat+" "+direction)?.focus();}};
-   row.append(button);
-  }list.append(row);
- });host.append(list);
- const remove=document.createElement("button");remove.type="button";remove.className="secondary-button";remove.textContent="Delete store";
- remove.onclick=async()=>{if(!confirm("Delete this store order?"))return;storePrefs.stores=storePrefs.stores.filter(s=>s!==store);if(storePrefs.selected===store.id)storePrefs.selected="";if(await persistStores()){renderStoreEditor();renderStoreSelect();renderItems();}};
- host.append(remove);
+
+function showStorePanel(panel,title){
+ const dialog=$("#storesDialog");
+ for(const id of ["storeOverview","addStoreForm","storeEditor"]){
+  $("#"+id).classList.toggle("hidden",id!==panel);
+ }
+ $("#storesTitle").textContent=title;
+ msg("#storeStatus","");
+ if(!dialog.open)dialog.showModal();
+ dialog.scrollTop=0;
+ $("#storesTitle").focus({preventScroll:true});
+}
+
+function showStoreOptions(picking=false){
+ const host=$("#storeOptions"),empty=!storePrefs.stores.length;
+ host.replaceChildren();
+ $("#storesHint").textContent=picking?"":empty?"Add a store to arrange categories in the order you shop.":"Choose a store to change its category order.";
+ $("#newStore").classList.toggle("hidden",picking);
+ $("#manageStores").classList.toggle("hidden",!picking);
+ $("#storeLocalNote").classList.toggle("hidden",picking);
+ const options=picking?[{id:"",name:"Default order"},...storePrefs.stores]:storePrefs.stores;
+ for(const store of options){
+  const current=(selectedStore()?.id||"")===store.id;
+  const button=document.createElement("button"),copy=document.createElement("span");
+  const name=document.createElement("strong"),detail=document.createElement("small"),icon=document.createElement("span");
+  button.type="button";button.className="switch-list-option";copy.className="switch-list-copy";
+  name.textContent=store.name;
+  detail.textContent=store.id?orderedStoreCategories(store.order,SHOP_CATEGORIES).slice(0,3).join(" · "):"Use your usual list settings";
+  icon.setAttribute("aria-hidden","true");
+  if(picking){
+   button.classList.toggle("selected",current);
+   button.setAttribute("aria-pressed",String(current));
+   icon.className="switch-list-check";icon.textContent=current?"✓":"";
+   button.onclick=async()=>{
+    const previous=storePrefs.selected,scope=storeScope;
+    storePrefs.selected=store.id;
+    const saved=await persistStores();
+    if(scope!==storeScope)return;
+    if(!saved){storePrefs.selected=previous;return msg("#storeStatus","Couldn’t save your selection.",true);}
+    $("#storesDialog").close();renderItems();
+   };
+  }else{
+   icon.className="list-switcher-chevron";icon.textContent="›";
+   button.onclick=()=>renderStoreEditor(store);
+  }
+  copy.append(name,detail);button.append(copy,icon);host.append(button);
+ }
+ host.scrollTop=0;
+ showStorePanel("storeOverview",picking?"Choose a store":"Stores");
+}
+
+function renderStoreEditor(store){
+ $("#editingStoreName").textContent=store.name;
+ $("#renameStore").onclick=()=>showStoreForm(store);
+ showStorePanel("storeEditor","Category order");
+ const list=$("#storeOrder");
+ list.scrollTop=0;
+ function drawOrder(){
+  const order=orderedStoreCategories(store.order,SHOP_CATEGORIES);
+  const rows=order.map((cat,index)=>{
+   const row=document.createElement("li"),number=document.createElement("span"),label=document.createElement("strong");
+   row.className="manage-category-row";
+   row.style.setProperty("--category-accent",categoryAccentColor(cat));
+   number.textContent=index+1;number.setAttribute("aria-hidden","true");
+   label.textContent=cat;row.append(number,label);
+   for(const [delta,symbol,direction] of [[-1,"↑","up"],[1,"↓","down"]]){
+    const button=document.createElement("button"),target=index+delta;
+    button.type="button";button.className="secondary-button";button.textContent=symbol;
+    button.disabled=target<0||target>=order.length;
+    button.setAttribute("aria-label","Move "+cat+" "+direction);
+    button.onclick=async()=>{
+     const previous=store.order,next=[...order];
+     [next[index],next[target]]=[next[target],next[index]];
+     store.order=next;
+     const saved=await persistStores();
+     if(!storePrefs.stores.includes(store))return;
+     if(!saved){store.order=previous;return msg("#storeStatus","Couldn’t save the category order.",true);}
+     renderItems();
+     if(!row.isConnected||!$("#storesDialog").open||$("#storeEditor").classList.contains("hidden"))return;
+     drawOrder();
+     const pair=list.children[target]?.querySelectorAll("button");
+     if(!pair)return;
+     const focus=pair[delta===1?1:0];
+     (focus.disabled?list.children[target].querySelector("button:enabled"):focus)?.focus({preventScroll:true});
+     list.children[target].scrollIntoView({block:"nearest"});
+    };
+    row.append(button);
+   }
+   return row;
+  });
+  list.replaceChildren(...rows);
+ }
+ drawOrder();
+}
+
+function showStoreForm(store){
+ showStorePanel("addStoreForm",store?"Edit store":"Add store");
+ const input=$("#storeName"),remove=$("#deleteStore");
+ input.value=store?.name||"";
+ $("#saveStoreName").textContent=store?"Save name":"Add store";
+ remove.classList.toggle("hidden",!store);
+ $("#cancelStoreName").onclick=()=>store?renderStoreEditor(store):showStoreOptions();
+ $("#addStoreForm").onsubmit=async e=>{
+  e.preventDefault();
+  const name=input.value.trim(),scope=storeScope;
+  if(!name||storePrefs.stores.some(s=>s!==store&&s.name.toLowerCase()===name.toLowerCase())){
+   msg("#storeStatus","Enter a unique store name.",true);input.focus();return;
+  }
+  const previous=store?.name,entry=store||{id:crypto.randomUUID(),order:[...SHOP_CATEGORIES]};
+  entry.name=name;
+  if(!store)storePrefs.stores.push(entry);
+  const saved=await persistStores();
+  if(scope!==storeScope)return;
+  if(!saved){
+   if(store)entry.name=previous;
+   else storePrefs.stores=storePrefs.stores.filter(s=>s!==entry);
+   return msg("#storeStatus","Couldn’t save this store.",true);
+  }
+  renderStoreSelect();
+  if($("#storesDialog").open&&!$("#addStoreForm").classList.contains("hidden"))renderStoreEditor(entry);
+ };
+ remove.onclick=async()=>{
+  if(!store||!confirm("Delete this store order?"))return;
+  const previous=storePrefs,scope=storeScope;
+  storePrefs={stores:previous.stores.filter(s=>s!==store),selected:previous.selected===store.id?"":previous.selected};
+  const saved=await persistStores();
+  if(scope!==storeScope)return;
+  if(!saved){storePrefs=previous;return msg("#storeStatus","Couldn’t delete this store.",true);}
+  if($("#storesDialog").open)showStoreOptions();
+  renderItems();
+ };
+ input.focus();
 }
 function updateStoreCategory(oldName,newName){
  for(const store of storePrefs.stores)store.order=[...new Set((store.order||[]).flatMap(c=>c===oldName?(newName?[newName]:[]):[c]))];
  void persistStores();
 }
 function initialiseStores(){
- $("#openStores").onclick=()=>{$("#settingsDialog").close();renderStoreEditor(storePrefs.selected);$("#storeStatus").textContent="";$("#storesDialog").showModal();};
+ $("#openStores").onclick=()=>{$("#settingsDialog").close();showStoreOptions();};
+ $("#shoppingModeStore").onclick=()=>showStoreOptions(true);
  $("#closeStores").onclick=()=>$("#storesDialog").close();
- $("#editStore").onchange=e=>renderStoreEditor(e.target.value);
- $("#addStoreForm").onsubmit=async e=>{
-  e.preventDefault();const name=$("#storeName").value.trim();
-  if(!name||storePrefs.stores.some(s=>s.name.toLowerCase()===name.toLowerCase()))return msg("#storeStatus","Enter a unique store name.",true);
-  const store={id:crypto.randomUUID(),name,order:[...SHOP_CATEGORIES]};storePrefs.stores.push(store);
-  if(await persistStores()){$("#storeName").value="";renderStoreEditor(store.id);renderStoreSelect();$("#storeStatus").textContent="Store saved.";}
- };
- $("#shoppingModeStore").onchange=async e=>{storePrefs.selected=e.target.value;if(await persistStores())renderItems();};
+ $("#newStore").onclick=()=>showStoreForm();
+ $("#manageStores").onclick=()=>showStoreOptions();
+ $("#backToStores").onclick=()=>showStoreOptions();
 }
 let SHOP_CATEGORIES=[...DEFAULT_SHOP_CATEGORIES],learnedCategoryRules=[];
 const CATEGORY_KEY="lb-show-shopping-categories";

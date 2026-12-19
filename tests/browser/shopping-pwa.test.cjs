@@ -181,38 +181,121 @@ async function status(page,pattern){
  }
 }
 const row=(page,name)=>page.locator("#items .item").filter({has:page.locator(".item-name").filter({hasText:name})});
+async function checkStoreLayout(page){
+ const issues=await page.evaluate(()=>{
+  const dialog=document.querySelector("#storesDialog");
+  const root=dialog.open?dialog:document.querySelector("#shoppingModeScreen");
+  const visible=el=>el.getClientRects().length>0;
+  const errors=[];
+  for(const el of [root,...root.querySelectorAll("section,ol,li,form,button,#storeOptions")].filter(visible)){
+   const box=el.getBoundingClientRect();
+   if(box.left<0||box.right>innerWidth+1||el.scrollWidth>el.clientWidth+1)errors.push("overflow "+(el.id||el.className));
+   if(el.matches("#storesDialog button,#shoppingModeStore")&&(box.width<44||box.height<44))errors.push("small target "+el.outerHTML.slice(0,90));
+  }
+  if(root.getBoundingClientRect().bottom>innerHeight+1)errors.push("outside viewport");
+  return errors;
+ });
+ assert.deepEqual(issues,[]);
+}
+
 test("store orders switch and survive an offline mobile restart without crossing accounts",{timeout:120000},async t=>{
  const h=await createHarness(t);
  let luke=await h.device("luke",ids.luke);
  await h.signIn(luke,"luke");
  let page=luke.page;
- await page.locator("#settingsButton").click();
- await page.locator("#openStores").click();
+ const click=selector=>page.locator(selector).click();
+ const option=name=>page.locator("#storeOptions button").filter({hasText:name});
+ const pick=async name=>{
+  await click("#shoppingModeStore");
+  await checkStoreLayout(page);
+  await option(name).click();
+  await page.locator("#storesDialog").waitFor({state:"hidden"});
+  assert.equal(await page.locator("#activeStoreName").textContent(),name);
+ };
+ const headings=()=>page.locator("#shoppingModeItems h3").allTextContents();
+ await click("#settingsButton");
+ await click("#openStores");
+ await checkStoreLayout(page);
  for(const name of ["First shop","Second shop"]){
+  await click("#newStore");
   await page.locator("#storeName").fill(name);
-  await page.locator("#addStoreForm button").click();
-  await page.locator("#editStore option").filter({hasText:name}).waitFor({state:"attached"});
+  await checkStoreLayout(page);
+  await click("#saveStoreName");
+  await page.locator("#editingStoreName").filter({hasText:name}).waitFor();
+  await checkStoreLayout(page);
+  if(name==="First shop")await click("#backToStores");
  }
  await page.getByRole("button",{name:"Move Bakery up"}).click();
+ await page.locator("#storeOrder li:nth-child(3) strong").filter({hasText:"Bakery"}).waitFor();
+ assert.equal(await page.locator("#storeOrder button:focus").getAttribute("aria-label"),"Move Bakery up");
+ assert.ok(await page.locator("#storeOrder li:first-child button").first().isDisabled());
+ assert.ok(await page.locator("#storeOrder li:last-child button").last().isDisabled());
  if(process.env.SHOPPING_STORE_SCREENSHOT)await page.screenshot({path:process.env.SHOPPING_STORE_SCREENSHOT});
- await page.locator("#closeStores").click();
- await page.locator('.nav-item[data-tab="list"]').click();
- await page.locator("#shoppingModeButton").click();
- await page.locator("#shoppingModeStore").selectOption({label:"Second shop"});
- await page.locator("#shoppingModeItems .item").first().locator("input").check();
+ await click("#backToStores");
+ await option("Second shop").click();
+ await click("#renameStore");
+ await page.locator("#storeName").fill("first SHOP");
+ await click("#saveStoreName");
+ await page.locator("#storeStatus.error").waitFor();
+ await page.locator("#storeName").fill("Town centre");
+ await click("#saveStoreName");
+ await page.locator("#editingStoreName").filter({hasText:"Town centre"}).waitFor();
+ await click("#closeStores");
+ await click("#shoppingModeButton");
+ assert.deepEqual(await headings(),[]);
+ await pick("Town centre");
+ assert.deepEqual((await headings()).slice(0,2),["Bakery","Dairy & Eggs"]);
+ await checkStoreLayout(page);
  await h.offline(luke,true);
+ await page.locator("#shoppingModeItems .item").filter({hasText:"Bread"}).locator("input").click();
+ await status(page,"Offline.*1");
  await luke.context.close();
  luke=await h.device("luke",ids.luke);page=luke.page;
  await page.goto(h.url);
- await page.locator("#shoppingModeButton").click();
- assert.equal(await page.locator("#shoppingModeStore option:checked").textContent(),"Second shop");
- await page.locator("#shoppingModeStore").selectOption({label:"First shop"});
- await page.locator("#shoppingModeStore").selectOption({label:"Default order"});
+ await page.setViewportSize({width:320,height:568});
+ await click("#shoppingModeButton");
+ assert.equal(await page.locator("#activeStoreName").textContent(),"Town centre");
+ assert.equal((await headings())[0],"Bakery");
+ await checkStoreLayout(page);
+ await pick("First shop");
+ assert.equal((await headings())[0],"Dairy & Eggs");
+ await pick("Default order");
+ assert.deepEqual(await headings(),[]);
+ assert.ok(await page.locator("#shoppingModeItems .item").filter({hasText:"Bread"}).locator("input").isChecked());
+ await click("#shoppingModeStore");
+ await click("#manageStores");
+ await option("First shop").click();
+ await checkStoreLayout(page);
+ await click("#renameStore");
+ await page.locator("#storeName").fill("W".repeat(60));
+ await click("#saveStoreName");
+ await page.locator("#editingStoreName").filter({hasText:"W".repeat(60)}).waitFor();
+ await checkStoreLayout(page);
+ await click("#backToStores");
+ await checkStoreLayout(page);
+ await click("#closeStores");
+ await pick("W".repeat(60));
+ await checkStoreLayout(page);
+ await click("#shoppingModeStore");
+ await click("#manageStores");
+ await option("W".repeat(60)).click();
+ await click("#renameStore");
+ await checkStoreLayout(page);
+ page.once("dialog",dialog=>dialog.accept());
+ await click("#deleteStore");
+ await page.locator("#newStore").waitFor();
+ assert.equal(await option("W".repeat(60)).count(),0);
+ await click("#closeStores");
+ assert.equal(await page.locator("#activeStoreName").textContent(),"Default order");
  const beth=await h.device("beth",ids.beth);
  await h.signIn(beth,"beth");
  await beth.page.locator("#shoppingModeButton").click();
- assert.equal(await beth.page.locator("#shoppingModeStore option").count(),1);
+ await beth.page.locator("#shoppingModeStore").click();
+ assert.equal(await beth.page.locator("#storeOptions button").count(),1);
  await h.offline(luke,false);
+ await status(page,"All changes synchronised|Live sync connected");
+ await expectTick(page,"Bread",true);
+ assert.deepEqual(h.controls.errors,[]);
 });
 async function expectTick(page,name,bought){
  const item=page.locator("#items .item").filter({hasText:name});

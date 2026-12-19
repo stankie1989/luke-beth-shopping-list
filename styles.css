@@ -1006,12 +1006,43 @@ main > .list-status-card + .share-button{
 .live-status:has([data-tone="offline"]) > i { background: #8a95a6; }
 #shoppingModeSync { margin-inline-start: auto; text-align: end; }
 .list-share-notifications { display: grid; gap: .5rem; justify-items: start; }
-.store-mode-label,.store-name-form,.store-category-order li{display:flex;align-items:center;gap:.5rem}
-.store-mode-label{margin:.75rem 0}
-.store-mode-label select,.store-name-form input,.store-category-order li span{flex:1;min-width:0}
-#storesDialog select,#shoppingModeStore,#storesDialog input{max-width:100%;padding:.55rem;border-radius:.6rem}
-.store-name-form{margin:.75rem 0}
-.store-category-order{padding-left:1.5rem}
-.store-category-order li{display:list-item;padding:.3rem 0}
-.store-category-order li span{display:inline-block;width:55%;vertical-align:middle}
-.store-category-order button{min-width:2.5rem;min-height:2.5rem;margin-left:.25rem}
+
+/* Stores use the shopping list switcher and category picker styles. */
+#openStores{margin-top:16px}
+#shoppingModeStore{flex:none;width:100%;margin:16px 0 12px}
+#shoppingModeStore .store-caption{font-size:13px;font-weight:600;color:var(--muted)}
+#activeStoreName{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+#shoppingModeScreen .shopping-mode-progress{gap:10px;padding:14px;font-size:17px}
+#shoppingModeScreen #shoppingModeSync{font-size:12px;line-height:1.35;max-width:42%;overflow-wrap:anywhere}
+#storesDialog[open]{display:flex;flex-direction:column;width:min(440px,calc(100% - 28px))}
+#storesDialog .dialog-heading{margin-bottom:14px}
+#storesDialog button{min-height:44px}
+#storesDialog .dialog-close{width:44px}
+#storesDialog .more-description{margin:0 0 14px}
+#storesDialog .modal-note{margin:12px 0 0;text-align:center;font-size:12px}
+#storesHint:empty,#storeOptions:empty,#storeStatus:empty{display:none}
+#storeStatus.error{color:var(--text);font-size:14px}
+#storeOverview,#storeEditor{display:flex;flex-direction:column;min-height:0}
+#storeOverview>button,#storeEditor>button{width:100%;flex:none}
+#storeOptions,#storeOrder{overflow-y:auto;overscroll-behavior:contain;min-height:100px;scroll-padding:4px}
+#storeOptions{min-height:66px}
+#storeOptions small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#storesDialog button:focus-visible{outline:2px solid var(--blue);outline-offset:-3px}
+#storesTitle:focus{outline:none}
+#storesDialog label{margin-top:0}
+#storesDialog input{min-width:0;font-size:16px}
+#deleteStore{width:100%;margin-top:18px}
+.store-edit-heading{display:flex;align-items:center;gap:12px;justify-content:space-between;margin-bottom:10px}
+.store-edit-heading strong{min-width:0;overflow-wrap:anywhere}
+.store-edit-heading button{flex:none;font-size:13px;padding:8px 12px}
+#storeOrder{list-style:none;padding:0;margin:0 0 16px;gap:6px}
+#storeOrder li{grid-template-columns:22px minmax(0,1fr) 44px 44px;gap:6px;padding:2px 5px;border:1px solid var(--line);border-left:4px solid var(--category-accent)}
+#storeOrder li span{text-align:center;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#storeOrder li strong{font-size:14px;line-height:1.3}
+#storeOrder button{padding:0;font-size:21px;line-height:1;border-radius:11px}
+#storesDialog #storeOrder button{border-radius:10px}
+#storeOrder button:disabled{opacity:.35;cursor:default}
+@media(max-width:360px){
+ #shoppingModeScreen .shopping-mode-progress{font-size:15px;gap:6px;padding:11px}
+ #storeOrder li{gap:4px;grid-template-columns:18px minmax(0,1fr) 44px 44px}
+}

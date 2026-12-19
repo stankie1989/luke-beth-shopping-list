@@ -130,9 +130,10 @@
       </section>
 
       <section id="shoppingModeScreen" class="shopping-mode-screen hidden" aria-label="Shopping mode">
-        <label class="store-mode-label" for="shoppingModeStore">Store <select id="shoppingModeStore"></select></label>
         <header class="shopping-mode-header"><div><span class="shopping-mode-icon">🛒</span><h2>Shopping Mode</h2></div><button id="exitShoppingMode" class="shopping-mode-close" type="button" aria-label="Exit shopping mode">×</button></header>
-        <p class="shopping-mode-subtitle">Your shopping list, nice and simple</p>
+        <button id="shoppingModeStore" class="list-switcher-button" type="button" aria-haspopup="dialog">
+          <span class="store-caption">Store</span><strong id="activeStoreName">Default order</strong><span class="list-switcher-chevron" aria-hidden="true">⌄</span>
+        </button>
         <div class="shopping-mode-progress"><span>🛒</span><strong id="shoppingModeCount">0 items to buy</strong><small id="shoppingModeSync" role="status" data-tone="waiting">Connecting…</small></div>
         <div id="shoppingModeItems" class="shopping-mode-items" aria-live="polite"></div>
         <footer class="shopping-mode-footer"><strong id="shoppingModeRemaining">0 remaining</strong><button id="doneShopping" class="add-submit" type="button">✓ Done Shopping</button></footer>
@@ -270,20 +271,44 @@
   <p id="deleteItemMessage" class="more-description"></p>
   <div class="dialog-actions"><button type="button" class="secondary-button" id="cancelDeleteItem">Keep item</button><button type="button" class="danger-button" id="confirmDeleteItem">Delete item</button></div>
 </dialog>
-<dialog id="storesDialog" class="app-dialog">
- <div class="dialog-heading"><h2>Stores</h2><button type="button" class="dialog-close" id="closeStores" aria-label="Close stores">×</button></div>
- <p class="more-description">Store orders are saved for this account on this device only.</p>
- <form id="addStoreForm" class="add-category-form"><label for="storeName">Store name</label><input id="storeName" required maxlength="60"><button class="primary-button">Add store</button></form>
- <label for="editStore">Edit store</label><select id="editStore"></select>
- <div id="storeEditor"></div>
- <p id="storeStatus" role="status"></p>
+<dialog id="storesDialog" class="app-dialog switch-lists-dialog" aria-labelledby="storesTitle">
+ <div class="dialog-heading">
+  <div><span class="section-icon" aria-hidden="true">🏪</span><h2 id="storesTitle" tabindex="-1">Stores</h2></div>
+  <button type="button" class="dialog-close" id="closeStores" aria-label="Close stores">×</button>
+ </div>
+ <section id="storeOverview">
+  <p class="more-description" id="storesHint"></p>
+  <div class="switch-lists-options" id="storeOptions"></div>
+  <button class="primary-button" type="button" id="newStore">＋ Add store</button>
+  <button class="secondary-button" type="button" id="manageStores">Manage stores</button>
+  <p class="modal-note" id="storeLocalNote">Saved for your account on this device only.</p>
+ </section>
+ <form id="addStoreForm" class="hidden">
+  <label for="storeName">Store name</label>
+  <input id="storeName" required maxlength="60" autocomplete="off" placeholder="e.g. Town centre" aria-describedby="storeStatus">
+  <div class="dialog-actions">
+   <button type="button" class="secondary-button" id="cancelStoreName">Cancel</button>
+   <button type="submit" class="primary-button" id="saveStoreName">Add store</button>
+  </div>
+  <button type="button" class="danger-button" id="deleteStore">Delete store</button>
+ </form>
+ <section id="storeEditor" class="hidden">
+  <div class="store-edit-heading"><strong id="editingStoreName"></strong><button type="button" class="secondary-button" id="renameStore">Edit store</button></div>
+  <p class="more-description">Move categories to match your route.</p>
+  <ol class="store-category-order manage-category-list" id="storeOrder"></ol>
+  <button type="button" class="primary-button" id="backToStores">Done</button>
+ </section>
+ <p id="storeStatus" role="status" class="modal-note"></p>
 </dialog>
 <dialog id="settingsDialog" class="modal">
     <form method="dialog" class="modal-card">
       <div class="modal-title"><h2>Personal settings</h2><button class="icon-button close" aria-label="Close">×</button></div>
-      <button type="button" class="secondary-button" id="openStores">Stores</button>
       <p id="accountLabel" class="modal-note">Signed in</p>
       <button class="text-button" id="signOutButton" type="button">Sign out</button>
+      <button type="button" class="switch-list-option" id="openStores" aria-haspopup="dialog">
+       <span class="switch-list-copy"><strong>Stores</strong><small>Arrange categories for each shop</small></span>
+       <span class="list-switcher-chevron" aria-hidden="true">›</span>
+      </button>
       <div class="lounge-settings-block"><h3>Household Lounge</h3><p class="modal-note">Clear the shared conversation for both household members. This cannot be undone.</p><button class="danger-button" id="clearLoungeButton" type="button">Clear Lounge chat</button></div>
       <label for="themeSelect">My theme</label>
       <select id="themeSelect"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow device</option></select>
